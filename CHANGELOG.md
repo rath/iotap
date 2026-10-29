@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.2.2] - 2026-10-29
+
+Harden recordings and terminal output, bound runtime queues, and fix macOS shutdown races.
+
+- Create recordings with owner-only permissions (0600), refuse existing files and symbolic
+  links, and assign recordings made under sudo to the invoking user for unprivileged replay.
+- Avoid allocating a recording frame's declared length before reading its contents. Skip
+  unknown frames without retaining them, and reject duplicate headers and invalid timebases.
+- Sanitize control characters in terminal messages and network metadata. JSON output preserves
+  the original values with JSON escaping.
+- Bound the reader's output queue and failed descriptor lookup cache. Slow output applies
+  backpressure instead of accumulating an unlimited queue; kernel record loss is still reported.
+- Serialize macOS kernel access with release, and let emergency cleanup finish before normal
+  shutdown can print a summary or replace the intended exit status.
+- Speed up process-name polling and large-table scrolling by sorting only the requested page.
+- Discard a cached working directory when a successful directory change has an unknown target,
+  so later relative paths are not attributed to the previous directory.
+- Preserve byte counts and timestamps in throughput history, and include network observations
+  when calculating replay time and summary duration.
+
+### Upgrade
+
+```sh
+brew update
+brew upgrade iotap
+iotap --version
+```
+
+`--record FILE` now requires a new destination. Choose a new filename for each recording.
+
 ## [0.2.1] - 2026-10-09
 
 Show short-lived connections in the macOS Traffic view again once the Mac has slept.
