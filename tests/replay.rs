@@ -43,6 +43,144 @@ impl Drop for TempDir {
     }
 }
 
+#[test]
+fn recordings_are_private_and_never_replace_existing_files_or_links() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    let dir = TempDir::new("private-recording");
+    let path = dir.0.join("trace.iotaprec");
+    write_recording(&path);
+    let metadata = std::fs::metadata(&path).unwrap();
+    assert_eq!(metadata.mode() & 0o777, 0o600);
+    assert_eq!(metadata.uid(), std::fs::metadata(&dir.0).unwrap().uid());
+    let original = std::fs::read(&path).unwrap();
+    let info = iotap::record::read(&path).unwrap().info;
+    assert_eq!(
+        Recorder::create(&path, &info).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let link = dir.0.join("linked.iotaprec");
+    symlink(&path, &link).unwrap();
+    assert_eq!(
+        Recorder::create(&link, &info).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let missing = dir.0.join("missing");
+    let dangling = dir.0.join("dangling.iotaprec");
+    symlink(&missing, &dangling).unwrap();
+    assert_eq!(
+        Recorder::create(&dangling, &info).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists
+    );
+    assert!(!missing.exists());
+}
+
+#[test]
+fn replay_metadata_and_error_paths_cannot_control_the_terminal() {
+    let dir = TempDir::new("hostile-metadata");
+    let path = dir.0.join("trace.iotaprec");
+    write_recording(&path);
+    let bytes = std::fs::read(&path).unwrap();
+    let length = u32::from_le_bytes(bytes[13..17].try_into().unwrap()) as usize;
+    let mut header: serde_json::Value = serde_json::from_slice(&bytes[17..17 + length]).unwrap();
+    header["created_by"] = "iotap\u{1b}]0;FORGED\u{7}\nFORGED".into();
+    let header = serde_json::to_vec(&header).unwrap();
+    let mut hostile = bytes[..13].to_vec();
+    hostile.extend_from_slice(&u32::try_from(header.len()).unwrap().to_le_bytes());
+    hostile.extend_from_slice(&header);
+    hostile.extend_from_slice(&bytes[17 + length..]);
+    std::fs::write(&path, hostile).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_iotap"))
+        .arg("--replay")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains(['\u{1b}', '\u{7}']), "{stderr:?}");
+    assert!(!stderr.contains("\nFORGED"), "{stderr:?}");
+
+    let missing = dir.0.join("\u{1b}]0;FORGED\u{7}\nFORGED");
+    let output = Command::new(env!("CARGO_BIN_EXE_iotap"))
+        .arg("--replay")
+        .arg(&missing)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains(['\u{1b}', '\u{7}']), "{stderr:?}");
+    assert!(!stderr.contains("\nFORGED"), "{stderr:?}");
+}
+
+#[test]
+fn recorded_network_metadata_is_safe_in_text_and_preserved_in_json() {
+    use iotap::model::Via;
+    use iotap::traffic::{self, Observation, State, Status};
+
+    let dir = TempDir::new("hostile-network");
+    let path = dir.0.join("trace.iotaprec");
+    let hostile = "network\u{1b}]0;FORGED\u{7}\nFORGED";
+    let info = info("test", Timebase { numer: 1, denom: 1 }, PathRecords::Whole);
+    let mut recorder = Recorder::create(&path, &info).unwrap();
+    recorder
+        .input(&Input::Network(traffic::Input::Status(Status {
+            time_ns: 1,
+            state: State::Partial,
+            reason: Some(hostile.into()),
+        })))
+        .unwrap();
+    recorder
+        .input(&Input::Network(traffic::Input::Observation(Observation {
+            time_ns: 2,
+            since_ns: 0,
+            started_ns: Some(1),
+            source: 1,
+            process_id: 1,
+            pid: PID,
+            target: Endpoint {
+                path: Some(hostile.into()),
+                ..Endpoint::unresolved(Proto::Unix)
+            },
+            interface: Via::Interface(hostile.into()),
+            received: 10,
+            sent: 20,
+            closed: true,
+        })))
+        .unwrap();
+    recorder.finish().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_iotap"))
+        .arg("--replay")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    for bytes in [&output.stdout, &output.stderr] {
+        let text = std::str::from_utf8(bytes).unwrap();
+        assert!(!text.contains(['\u{1b}', '\u{7}']), "{text:?}");
+        assert!(!text.contains("\nFORGED"), "{text:?}");
+        assert!(text.contains("network?]0;FORGED??FORGED"), "{text:?}");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_iotap"))
+        .args(["--json", "--replay"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let records: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let status = records.iter().find(|r| r["type"] == "network_status").unwrap();
+    assert_eq!(status["reason"], hostile);
+    let sample = records.iter().find(|r| r["type"] == "network_sample").unwrap();
+    assert_eq!(sample["target"]["path"], hostile);
+    assert_eq!(sample["interface"], hostile);
+}
+
 /// The calls of a curl-like session, as this system's trace facility records them: open an
 /// output file, talk to a server, write the body, exit. A recording replays only on the system
 /// that made it. Returns the records, the timebase and trace time they use, and when they end.

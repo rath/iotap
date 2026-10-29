@@ -109,7 +109,7 @@ pub struct Cli {
     )]
     pub buffer: u32,
 
-    /// Also save the raw trace to FILE, for later --replay.
+    /// Also save the raw trace to a new, private FILE, for later --replay.
     #[arg(long, value_name = "FILE", conflicts_with = "replay")]
     pub record: Option<PathBuf>,
 

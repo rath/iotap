@@ -619,13 +619,16 @@ impl Stats {
         skip: usize,
         take: usize,
     ) -> Vec<(&Key, &Row)> {
+        if take == 0 {
+            return Vec::new();
+        }
         let mut rows: Vec<_> = self
             .rows
             .iter()
             .filter(|(key, _)| wanted(key.category()))
             .collect();
         let end = skip.saturating_add(take).min(rows.len());
-        if end == 0 {
+        if skip >= end {
             return Vec::new();
         }
         if end < rows.len() {
@@ -633,8 +636,13 @@ impl Stats {
             rows.select_nth_unstable_by(end - 1, |a, b| compare(sort, a, b));
             rows.truncate(end);
         }
+        if skip > 0 {
+            // Discard the prefix without sorting it. Scrolling near the end of a large
+            // table must still sort only the one screen that will actually be displayed.
+            rows.select_nth_unstable_by(skip, |a, b| compare(sort, a, b));
+            rows.drain(..skip);
+        }
         rows.sort_by(|a, b| compare(sort, a, b));
-        rows.drain(..skip.min(end));
         rows
     }
 
@@ -1122,12 +1130,29 @@ mod tests {
             (30, 1, 1)
         );
         let local = |c: Category| c != Category::Network;
-        for sort in [SortBy::Bytes, SortBy::Calls, SortBy::Recent] {
+        for sort in [
+            SortBy::Bytes,
+            SortBy::Read,
+            SortBy::Write,
+            SortBy::Calls,
+            SortBy::Recent,
+        ] {
             let mut full: Vec<_> = stats.rows(Category::File, sort);
             full.extend(stats.rows(Category::Other, sort));
             full.sort_by(|a, b| compare(sort, a, b));
-            for (skip, take) in [(0, 5), (3, 10), (25, 10), (31, 4), (0, 100), (0, 0)] {
-                let end = (skip + take).min(full.len());
+            for (skip, take) in [
+                (0_usize, 5_usize),
+                (3, 10),
+                (25, 10),
+                (31, 4),
+                (0, 100),
+                (0, 0),
+                (20, 0),
+                (30, 1),
+                (usize::MAX, 1),
+                (1, usize::MAX),
+            ] {
+                let end = skip.saturating_add(take).min(full.len());
                 let expected: Vec<String> = full[skip.min(end)..end]
                     .iter()
                     .map(|(k, _)| k.to_string())

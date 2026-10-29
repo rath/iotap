@@ -4,9 +4,9 @@ use std::fs::File;
 use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,10 @@ type Stdout = BufWriter<io::StdoutLock<'static>>;
 /// Contexts for failures of the output and of the terminal UI.
 const WRITE_FAILED: &str = "cannot write output";
 const TUI_FAILED: &str = "the terminal UI failed";
+/// A slow output may hold a few kernel batches, never an unbounded history of them.
+const QUEUED_INPUTS: usize = 4;
+/// Held through emergency cleanup and process exit, so normal shutdown cannot overtake it.
+static EMERGENCY_EXIT: Mutex<()> = Mutex::new(());
 
 /// The stdout format chosen on the command line.
 enum Printer {
@@ -85,6 +89,12 @@ enum Output {
 
 /// Runs iotap as the command line asks.
 pub fn run(cli: &Cli) -> Result<ExitCode> {
+    let result = try_run(cli);
+    wait_for_emergency_exit();
+    result
+}
+
+fn try_run(cli: &Cli) -> Result<ExitCode> {
     install_panic_hook();
     if let Some(pid) = cli.dump_fds {
         return dump_fds(pid);
@@ -145,7 +155,7 @@ fn interface_warnings(wanted: &[String], table: &Table, replay: bool) -> Vec<Str
 fn warn_of_interfaces(cli: &Cli, session: &Session, app: Option<&mut App>) {
     let warnings = interface_warnings(&cli.interfaces, session.interfaces(), cli.replay.is_some());
     for warning in &warnings {
-        let _ = writeln!(io::stderr(), "iotap: {warning}");
+        let _ = writeln!(io::stderr(), "iotap: {}", printable(warning));
     }
     if let Some(app) = app
         && !warnings.is_empty()
@@ -165,6 +175,13 @@ fn tui_app(cli: &Cli) -> App {
 /// The host names for the summary printed after the terminal UI: those it showed as it quit.
 fn shown_hosts(app: &mut App) -> Option<Hosts> {
     app.view.names.then(|| std::mem::take(&mut app.view.hosts))
+}
+
+fn recorder(cli: &Cli, info: &SessionInfo) -> Result<Option<Recorder<BufWriter<File>>>> {
+    cli.record
+        .as_ref()
+        .map(|path| Recorder::create(path, info).with_context(|| format!("cannot create {}", path.display())))
+        .transpose()
 }
 
 fn trace_live(cli: &Cli) -> Result<ExitCode> {
@@ -194,14 +211,9 @@ fn trace_live(cli: &Cli) -> Result<ExitCode> {
         path_records: Facility::path_records(),
         system: System::HOST,
     };
-    let recorder = match &cli.record {
-        Some(path) => {
-            Some(Recorder::create(path, &info).with_context(|| format!("cannot create {}", path.display()))?)
-        }
-        None => None,
-    };
+    let recorder = recorder(cli, &info)?;
     // Said once the kernel records the targets' calls and the recording, if any, is open.
-    let _ = writeln!(io::stderr(), "iotap: {}", targets.announcement(cli));
+    let _ = writeln!(io::stderr(), "iotap: {}", printable(&targets.announcement(cli)));
     let mut src = Recording::new(Live, recorder);
     let mut session = Session::new(info, filter(cli), &mut src);
 
@@ -225,9 +237,12 @@ fn trace_live(cli: &Cli) -> Result<ExitCode> {
         Output::Printer(_) => warn_of_interfaces(cli, &session, None),
     }
 
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(QUEUED_INPUTS);
     let (facility_ref, stop_ref, config_ref) = (&mut facility, &*stop, &config);
     let (consumed, read) = thread::scope(|scope| {
+        // Own the receiver inside the scope: unwinding must disconnect a blocked sender
+        // before thread::scope waits for the reader to finish.
+        let rx = rx;
         let reader = thread::Builder::new()
             .name("kernel-reader".into())
             .spawn_scoped(scope, move || {
@@ -235,26 +250,31 @@ fn trace_live(cli: &Cli) -> Result<ExitCode> {
             })
             .context("cannot start the kernel reader")?;
         let _stops_reader = StopOnDrop(stop_ref);
-        let mut input = LiveInput {
-            rx: &rx,
-            src: &mut src,
-            stop: stop_ref,
-            deadline,
-            expired: false,
-            reported: false,
-            #[cfg(target_os = "macos")]
-            network,
-        };
-        let consumed = match &mut output {
-            Output::Printer(printer) => consume(&mut input, &mut session, printer.sink()),
-            Output::Tui(app) => watch_live(&mut input, &mut session, &interrupted, app),
+        let consumed = {
+            let mut input = LiveInput {
+                rx: &rx,
+                src: &mut src,
+                stop: stop_ref,
+                deadline,
+                expired: false,
+                reported: false,
+                #[cfg(target_os = "macos")]
+                network,
+            };
+            match &mut output {
+                Output::Printer(printer) => consume(&mut input, &mut session, printer.sink()),
+                Output::Tui(app) => watch_live(&mut input, &mut session, &interrupted, app),
+            }
         };
         stop_ref.store(true, Ordering::SeqCst);
+        // An output error can leave the queue full. Release the reader before joining it.
+        drop(rx);
         let read = reader.join().map_err(|_| anyhow!("the kernel reader panicked"))?;
         anyhow::Ok((consumed, read))
     })?;
     // Give the trace facility back before anything else can fail.
     drop(facility);
+    wait_for_emergency_exit();
 
     let saved = src.finish();
     let (printer, hosts, failed) = match output {
@@ -391,7 +411,7 @@ fn consume(input: &mut LiveInput<'_>, session: &mut Session, sink: &mut dyn Sink
     loop {
         let step = input.step(session, sink, Duration::from_millis(100))?;
         if let Some(message) = input.recording_error() {
-            let _ = writeln!(io::stderr(), "iotap: {message}");
+            let _ = writeln!(io::stderr(), "iotap: {}", printable(&message));
         }
         if matches!(step, Step::Stopped | Step::Closed) {
             return session.finish(sink);
@@ -526,8 +546,8 @@ fn replay(cli: &Cli, path: &Path) -> Result<ExitCode> {
     let _ = writeln!(
         io::stderr(),
         "iotap: replaying {} ({}): {}",
-        path.display(),
-        replay.created_by,
+        printable(&path.to_string_lossy()),
+        printable(&replay.created_by),
         processes.join(", ")
     );
     let mut answers = replay.answers;
@@ -722,9 +742,28 @@ fn watch_signals(stop: &Arc<AtomicBool>) -> Result<Arc<AtomicBool>> {
 /// Ends iotap at once, for when the clean stop does not happen: releases the trace facility,
 /// restores the terminal and exits as a process does that a signal interrupted.
 fn give_up() -> ! {
-    sys::release();
-    tui::emergency_restore();
+    exit_after(|| {
+        sys::release();
+        tui::emergency_restore();
+    })
+}
+
+fn exit_after(cleanup: impl FnOnce()) -> ! {
+    let _exiting = EMERGENCY_EXIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cleanup();
     std::process::exit(130)
+}
+
+/// Emergency release can make the reader fail while cleanup is still running. Neither the
+/// summary nor the main thread's return may race that cleanup and replace its exit status.
+fn wait_for_emergency_exit() {
+    drop(
+        EMERGENCY_EXIT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
 }
 
 /// Releases the trace facility before the default panic output. The terminal UI installs its
@@ -884,6 +923,56 @@ mod tests {
         let stop = AtomicBool::new(false);
         drop(StopOnDrop(&stop));
         assert!(stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_consumer_panic_disconnects_a_full_queue_before_joining() {
+        let stop = AtomicBool::new(false);
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (done, finished) = mpsc::channel();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            thread::scope(|scope| {
+                let rx = rx;
+                scope.spawn(|| {
+                    while tx.send(()).is_ok() {}
+                    done.send(stop.load(Ordering::SeqCst)).unwrap();
+                });
+                let _stops_reader = StopOnDrop(&stop);
+                rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                panic!("the consumer failed with a bounded queue");
+            });
+        }));
+        assert!(unwound.is_err());
+        assert!(finished.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
+
+    #[test]
+    fn emergency_cleanup_finishes_before_normal_exit() {
+        const CHILD: &str = "IOTAP_TEST_EMERGENCY_EXIT";
+        if std::env::var_os(CHILD).is_some() {
+            let (ready, started) = mpsc::sync_channel(0);
+            thread::spawn(move || {
+                exit_after(|| {
+                    ready.send(()).unwrap();
+                    // Stand in for kernel/terminal cleanup that outlives the reader.
+                    thread::sleep(Duration::from_millis(100));
+                });
+            });
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            wait_for_emergency_exit();
+            // Without the barrier this replaces the emergency thread's exit status.
+            std::process::exit(1);
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "app::tests::emergency_cleanup_finishes_before_normal_exit",
+            ])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(130));
     }
 
     #[test]

@@ -33,6 +33,9 @@ const CLOSE_RANGE_CLOEXEC: u64 = 1 << 2;
 /// that enters a directory and leaves it again, once for each of many, would make it grow
 /// without bound.
 const CWD_MAX: usize = 4096;
+/// A process can issue I/O on arbitrary invalid descriptor numbers. Remember only a bounded
+/// batch of failed lookups, independently of how many distinct numbers it tries.
+const MAX_MISSES: usize = 4096;
 
 #[derive(Clone, Debug)]
 struct FdEntry {
@@ -449,7 +452,13 @@ impl FdTable {
         self.holder_arrives((pid, fd), (0, ts), 0);
         let described = src.describe(pid, fd);
         let Some(target) = described.target else {
-            self.procs.entry(pid).or_default().misses.insert(fd, ts);
+            let cache = &mut self.procs.entry(pid).or_default().misses;
+            if cache.len() >= MAX_MISSES {
+                // Amortize clearing across a whole batch instead of scanning the cache for
+                // expired entries on every miss during a flood of invalid descriptors.
+                cache.clear();
+            }
+            cache.insert(fd, ts);
             return self.unknown_found();
         };
         let entry = FdEntry {
@@ -1498,6 +1507,23 @@ mod tests {
         assert_eq!(src.describes, 1);
         target_of(&mut table, 7, 1_100, &mut src);
         assert_eq!(src.describes, 2);
+    }
+
+    #[test]
+    fn invalid_descriptor_churn_keeps_the_miss_cache_bounded() {
+        let mut src = Fake::default();
+        let mut table = FdTable::new(1_000);
+        for fd in 0..i32::try_from(MAX_MISSES * 3).unwrap() {
+            assert_eq!(target_of(&mut table, fd, 10, &mut src).0, Target::Unknown);
+            assert!(table.procs[&PID].misses.len() <= MAX_MISSES);
+        }
+        // The newest miss is still cached, and a traced open can reuse an old missed number.
+        let before = src.describes;
+        let last = i32::try_from(MAX_MISSES * 3 - 1).unwrap();
+        target_of(&mut table, last, 11, &mut src);
+        assert_eq!(src.describes, before);
+        table.apply(&done(5, 12, 15, [0; 4], 7, &["/new"]), &mut src);
+        assert_eq!(target_of(&mut table, 7, 20, &mut src).0, file("/new"));
     }
 
     #[test]

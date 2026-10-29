@@ -131,12 +131,12 @@ impl<W: Write> Sink for TextSink<W> {
                 sample.pid,
                 bytes(sample.received_bytes),
                 bytes(sample.sent_bytes),
-                sample.target
+                printable(&sample.target.to_string())
             ),
             crate::traffic::Update::Status(status) => {
                 if let Some(reason) = &status.reason {
                     self.out.flush()?;
-                    let _ = writeln!(io::stderr(), "iotap: {reason}");
+                    let _ = writeln!(io::stderr(), "iotap: {}", printable(reason));
                 }
                 Ok(())
             }
@@ -259,7 +259,7 @@ fn traffic_table(
 ) -> io::Result<()> {
     writeln!(out, "\nNetwork traffic (macOS statistics)")?;
     if let Some(reason) = &traffic.status.reason {
-        writeln!(out, "  {reason}")?;
+        writeln!(out, "  {}", printable(reason))?;
     }
     if traffic.status.state != crate::traffic::State::Unavailable {
         writeln!(out, "  {:>10}  {:>10}  TARGET", "RECEIVED", "SENT")?;
@@ -273,7 +273,7 @@ fn traffic_table(
                 "  {:>10}  {:>10}  {}",
                 bytes(row.received_bytes),
                 bytes(row.sent_bytes),
-                row.key.named(host)
+                printable(&row.key.named(host).to_string())
             )?;
         }
         writeln!(
@@ -286,7 +286,7 @@ fn traffic_table(
             writeln!(
                 out,
                 "    {}  received {}, sent {}",
-                interface.interface,
+                printable(&interface.interface.to_string()),
                 bytes(interface.received_bytes),
                 bytes(interface.sent_bytes)
             )?;
@@ -329,7 +329,7 @@ fn write_totals(out: &mut dyn Write, summary: &Summary, filter: &Filter) -> io::
         let names: Vec<String> = summary
             .interfaces
             .iter()
-            .map(|totals| totals.interface.to_string())
+            .map(|totals| printable(&totals.interface.to_string()).into_owned())
             .collect();
         // Under the network line, with names up to six columns wide in line with its words.
         let width = names.iter().map(|name| name.width()).max().unwrap_or(0).max(6);

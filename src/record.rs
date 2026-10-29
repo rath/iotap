@@ -10,6 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, fchown};
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
@@ -25,7 +26,7 @@ use crate::trace::{Records, System};
 
 const MAGIC: &[u8; 8] = b"IOTAPREC";
 const VERSION: u32 = 3;
-/// Refuses frames larger than this, so a corrupt length cannot exhaust memory.
+/// Upper bound on one frame. Payloads grow only as bytes are actually read.
 const MAX_FRAME: usize = 1 << 30;
 
 const TAG_HEADER: u8 = 1;
@@ -114,7 +115,21 @@ pub struct Recorder<W: Write> {
 
 impl Recorder<BufWriter<File>> {
     pub fn create(path: &Path, info: &SessionInfo) -> io::Result<Self> {
-        Self::new(BufWriter::with_capacity(1 << 20, File::create(path)?), info)
+        // Tracing runs as root. Never follow an existing link or truncate a file, and keep
+        // paths and socket addresses private even when the caller has a permissive umask.
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        if crate::sys::is_root()
+            && let Some(owner) = crate::sys::user::invoking()
+        {
+            // Use the open descriptor, so replacing the pathname cannot redirect the chown.
+            // The invoking user can still replay their recording without sudo.
+            fchown(&file, Some(owner.uid), Some(owner.gid))?;
+        }
+        Self::new(BufWriter::with_capacity(1 << 20, file), info)
     }
 }
 
@@ -407,7 +422,18 @@ pub fn parse(mut input: impl Read) -> Result<Replay, ReplayError> {
         };
         let corrupt = |reason: String| ReplayError::Corrupt { index, tag, reason };
         match tag {
-            TAG_HEADER => header = Some(json(&payload).map_err(corrupt)?),
+            TAG_HEADER => {
+                if header.is_some() {
+                    return Err(corrupt("duplicate header".into()));
+                }
+                let parsed: Header = json(&payload).map_err(corrupt)?;
+                if parsed.info.timebase.numer == 0 || parsed.info.timebase.denom == 0 {
+                    return Err(corrupt(
+                        "timebase numerator and denominator must be nonzero".into(),
+                    ));
+                }
+                header = Some(parsed);
+            }
             TAG_SNAPSHOT => {
                 let frame: SnapshotFrame<Snapshot> = json(&payload).map_err(corrupt)?;
                 answers
@@ -533,8 +559,10 @@ fn linux_records(payload: &[u8]) -> Result<Vec<linux::Record>, String> {
 /// Reads one frame; `Ok(None)` at a clean end of file.
 fn next_frame(input: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     let mut tag = [0u8; 1];
-    if input.read(&mut tag)? == 0 {
-        return Ok(None);
+    match input.read_exact(&mut tag) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
     }
     let mut len = [0u8; 4];
     input.read_exact(&mut len)?;
@@ -545,8 +573,18 @@ fn next_frame(input: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
             format!("frame of {len} bytes"),
         ));
     }
-    let mut payload = vec![0u8; len];
-    input.read_exact(&mut payload)?;
+    let mut payload = Vec::new();
+    let mut frame = input.take(len as u64);
+    // Unknown tags are extensions of the format. Skip them with a fixed-size buffer rather
+    // than keeping a potentially large payload that will never be used.
+    let read = if (TAG_HEADER..=TAG_NETWORK).contains(&tag[0]) {
+        frame.read_to_end(&mut payload)? as u64
+    } else {
+        io::copy(&mut frame, &mut io::sink())?
+    };
+    if read != len as u64 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
     Ok(Some((tag[0], payload)))
 }
 
@@ -802,6 +840,88 @@ mod tests {
         let replay = parse(&bytes[..bytes.len() - 3]).unwrap();
         assert!(replay.truncated);
         assert_eq!(replay.inputs.len(), 2);
+    }
+
+    #[test]
+    fn a_truncated_frame_does_not_allocate_its_declared_length() {
+        struct ShortInput<'a>(&'a [u8]);
+        impl Read for ShortInput<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                assert!(buf.len() <= 8192, "allocated a missing payload: {}", buf.len());
+                self.0.read(buf)
+            }
+        }
+        let mut bytes = vec![TAG_KDEBUG_RECORDS];
+        bytes.extend_from_slice(&(1_u32 << 20).to_le_bytes());
+        bytes.extend_from_slice(&[0; 64]);
+        let err = next_frame(&mut ShortInput(&bytes)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn unknown_frames_are_skipped_without_keeping_their_payload() {
+        let len = 1_u32 << 20;
+        let mut head = vec![255];
+        head.extend_from_slice(&len.to_le_bytes());
+        let mut input = head.as_slice().chain(io::repeat(0).take(u64::from(len)));
+        let (tag, payload) = next_frame(&mut input).unwrap().unwrap();
+        assert_eq!(tag, 255);
+        assert!(payload.is_empty());
+        assert!(next_frame(&mut input).unwrap().is_none());
+
+        let mut input = head.as_slice().chain(io::repeat(0).take(10));
+        assert_eq!(
+            next_frame(&mut input).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
+    fn an_interrupted_frame_header_is_retried() {
+        struct Interrupted<'a> {
+            bytes: &'a [u8],
+            first: bool,
+        }
+        impl Read for Interrupted<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if std::mem::take(&mut self.first) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                self.bytes.read(buf)
+            }
+        }
+        let mut input = Interrupted {
+            bytes: &[TAG_KDEBUG_RECORDS, 0, 0, 0, 0],
+            first: true,
+        };
+        assert_eq!(
+            next_frame(&mut input).unwrap(),
+            Some((TAG_KDEBUG_RECORDS, vec![]))
+        );
+    }
+
+    #[test]
+    fn headers_cannot_redefine_the_session_or_use_a_zero_timebase() {
+        let (info, _, _) = fixture();
+        let mut recorder = Recorder::new(Vec::new(), &info).unwrap();
+        recorder
+            .json(
+                TAG_HEADER,
+                &Header {
+                    info: info.clone(),
+                    created_by: "other".into(),
+                },
+            )
+            .unwrap();
+        let err = parse(recorder.finish().unwrap().as_slice()).unwrap_err();
+        assert!(err.to_string().contains("duplicate header"), "{err}");
+        for (numer, denom) in [(0, 1), (1, 0)] {
+            let mut invalid = info.clone();
+            invalid.timebase = Timebase { numer, denom };
+            let bytes = Recorder::new(Vec::new(), &invalid).unwrap().finish().unwrap();
+            let err = parse(bytes.as_slice()).unwrap_err();
+            assert!(err.to_string().contains("must be nonzero"), "{err}");
+        }
     }
 
     #[test]

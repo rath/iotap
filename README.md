@@ -459,6 +459,10 @@ calls use that system's numbers for errors, address families and flags. iotap wr
 each time it has read the trace up to a new point, so the recording of a run that was killed replays
 up to about there, and says that it ends abruptly.
 
+The destination must not exist: iotap refuses existing files and symbolic links. Recordings are
+created with owner-only read/write permissions (0600) and, under sudo, belong to the invoking user
+so they can replay them without root.
+
 Version 3 recordings also save macOS network counter observations, their timestamps and status.
 Their differences are calculated again during replay, without consulting the live system.
 Version 1 and 2 recordings remain readable and have no OS traffic measurements.
@@ -476,11 +480,12 @@ Version 1 and 2 recordings remain readable and have no OS traffic measurements.
    On macOS kdebug does not pass tracing on to a child, but it records the creation of every
    thread, whatever process it belongs to, and each exec; from these records iotap finds the
    processes that traced ones start, and flags each for tracing as soon as it reads the record.
-2. A reader thread drains the kernel buffer at least every 10 ms, so that descriptors can be looked
-   up while they are still open. On Linux the program wakes it sooner once a quarter of the ring
-   buffer is full; until then records wait, so that a busy process is read in batches. Every
-   250 ms it also checks the processes for exits, exec and new processes with a traced name; with
-   `-f`, its first check also takes in any descendant started while tracing began. On Linux,
+2. While output keeps up, a reader thread drains the kernel buffer at least every 10 ms, so that
+   descriptors can be looked up while they are still open. On Linux the program wakes it sooner
+   once a quarter of the ring buffer is full; until then records wait, so that a busy process is
+   read in batches. Every 250 ms it also checks the processes for exits, exec and new processes
+   with a traced name; with `-f`, its first check also takes in any descendant started while
+   tracing began. On Linux,
    calls that return on different processors reach the ring buffer slightly out of order, so the
    reader holds each record until 5 ms after its call returned and passes the records on in the
    order the calls returned.
@@ -541,7 +546,9 @@ Version 1 and 2 recordings remain readable and have no OS traffic measurements.
   `udp -> 127.0.0.53:53`. On macOS, descriptors from `socketpair` reach the process through
   memory, so iotap learns them only through libproc.
 - **Dropped records.** Under heavy load the kernel buffer can overflow. iotap reports it and the
-  totals undercount; a larger `--buffer` helps.
+  totals undercount; a larger `--buffer` helps. The reader queues at most four inputs for the
+  output thread. If output stalls, the reader waits for room; this bounds the queue's memory,
+  but the kernel can then drop records too.
 - **Paths.** The macOS kernel reports a path as it resolved it, after following symbolic links,
   and before macOS 15.4 only its last 184 bytes. On Linux the program reads a path as the process
   passed it. iotap takes the full name from libproc or `/proc` when the new descriptor, or on

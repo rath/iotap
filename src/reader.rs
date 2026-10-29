@@ -1,10 +1,11 @@
 //! The kernel reader: drains the trace buffer and watches the traced processes. It runs on its
-//! own thread and does nothing slow, so the kernel buffer is emptied promptly.
+//! own thread and drains promptly while output keeps up. A bounded channel applies
+//! backpressure when output stalls; the kernel reports any resulting lost records.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -99,7 +100,7 @@ pub fn run<T: Tracer>(
     tracer: &mut T,
     tracked: Vec<Tracked>,
     config: &ReaderConfig,
-    tx: &Sender<Input>,
+    tx: &SyncSender<Input>,
     stop: &AtomicBool,
 ) -> Result<(), T::Error> {
     let mut watch = Watch::new(tracked, config);
@@ -155,7 +156,7 @@ fn read_once<T: Tracer>(
     tracer: &mut T,
     watch: &mut Watch,
     marks: &mut Marks,
-    tx: &Sender<Input>,
+    tx: &SyncSender<Input>,
 ) -> Result<bool, T::Error> {
     let mut read = tracer.read()?;
     let spawned = std::mem::take(&mut read.spawned);
@@ -183,7 +184,7 @@ impl Marks {
     }
 
     /// Sends what `read` found. Returns false if the consumer is gone.
-    fn forward(&mut self, read: Read, tx: &Sender<Input>) -> bool {
+    fn forward(&mut self, read: Read, tx: &SyncSender<Input>) -> bool {
         if let Some(records) = read.records {
             if tx.send(Input::Records(records)).is_err() {
                 return false;
@@ -370,7 +371,8 @@ impl Watch {
 
     fn follow_new<T: Tracer>(&mut self, tracer: &mut T, inputs: &mut Vec<Input>) {
         let pids = proc::list_pids();
-        self.seen.retain(|pid, _| pids.contains(pid));
+        let running: HashSet<i32> = pids.iter().copied().collect();
+        self.seen.retain(|pid, _| running.contains(pid));
         for pid in pids {
             if pid == self.own_pid || self.tracked.iter().any(|t| t.pid == pid) {
                 continue;
@@ -536,7 +538,7 @@ mod tests {
         let stop = AtomicBool::new(false);
         let records = Records::Kdebug(Synth::new(0, 1).io(1, 2, 3, 4, 5, 5));
         let mut tracer = Scripted::new([found(&records), complete(70)], Some(&stop));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         // It never polls the processes, so only the stop flag ends it.
         run(&mut tracer, Vec::new(), &config(Duration::MAX), &tx, &stop).unwrap();
         let got = sent(&rx);
@@ -549,6 +551,30 @@ mod tests {
     }
 
     #[test]
+    fn a_full_queue_stops_reading_and_disconnect_releases_the_reader() {
+        let stop = AtomicBool::new(false);
+        let records = Records::Kdebug(Synth::new(0, 1).io(1, 2, 3, 4, 5, 5));
+        let mut tracer = Scripted::new((0..100).map(|_| found(&records)), Some(&stop));
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (done, finished) = mpsc::channel();
+        thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                run(&mut tracer, Vec::new(), &config(Duration::MAX), &tx, &stop).unwrap();
+                done.send(()).unwrap();
+            });
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                Input::Records(records.clone())
+            );
+            // At most one queued read and one blocked send can follow the one received.
+            drop(rx);
+            finished.recv_timeout(Duration::from_secs(5)).unwrap();
+            reader.join().unwrap();
+        });
+        assert!(tracer.reads.len() >= 97, "read past the bounded queue");
+    }
+
+    #[test]
     fn a_read_that_reaches_the_end_marks_its_own_records() {
         let stop = AtomicBool::new(false);
         let records = Records::Kdebug(Synth::new(0, 1).io(1, 2, 3, 4, 5, 5));
@@ -557,7 +583,7 @@ mod tests {
             ..found(&records)
         };
         let mut tracer = Scripted::new([read], Some(&stop));
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         run(&mut tracer, Vec::new(), &config(Duration::MAX), &tx, &stop).unwrap();
         let got = sent(&rx);
         assert_eq!(
@@ -572,7 +598,7 @@ mod tests {
         let records = Records::Kdebug(Synth::new(0, 1).io(1, 2, 3, 4, 5, 5));
         let mut tracer = Scripted::new([], Some(&stop));
         tracer.held = Some(records.clone());
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         run(&mut tracer, Vec::new(), &config(Duration::MAX), &tx, &stop).unwrap();
         let got = sent(&rx);
         let [.., last_records, stopped] = &got[..] else {
@@ -588,7 +614,7 @@ mod tests {
         let me = Tracked::probe(i32::try_from(std::process::id()).unwrap()).unwrap();
         let mut tracer = Scripted::new([complete(1), complete(2)], Some(&stop));
         let before = time::now_ticks();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         run(
             &mut tracer,
             vec![me.clone(), gone()],
@@ -698,7 +724,7 @@ mod tests {
     fn stops_by_itself_once_every_process_is_gone() {
         let stop = AtomicBool::new(false);
         let mut tracer = Scripted::new([], None);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         run(&mut tracer, vec![gone()], &config(Duration::ZERO), &tx, &stop).unwrap();
         let mut got = sent(&rx);
         // An idle watermark may arrive while the last per-CPU buffers drain,
@@ -869,7 +895,7 @@ mod tests {
             children: true,
             ..config(Duration::ZERO)
         };
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         run(&mut tracer, vec![gone()], &config, &tx, &stop).unwrap();
         let got = sent(&rx);
         assert!(

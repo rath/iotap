@@ -10,7 +10,11 @@ fn main() -> ExitCode {
         Err(err) => {
             // Not `eprintln!`, which panics when stderr cannot be written to, as after the
             // terminal it belongs to has hung up.
-            let _ = writeln!(io::stderr(), "iotap: {err:#}");
+            let _ = writeln!(
+                io::stderr(),
+                "iotap: {}",
+                iotap::output::printable(&format!("{err:#}"))
+            );
             ExitCode::FAILURE
         }
     }

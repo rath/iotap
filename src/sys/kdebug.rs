@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::io;
 use std::mem::size_of;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use super::time;
@@ -112,8 +112,9 @@ impl KdebugError {
     }
 }
 
-/// Set while this process owns a configured kdebug session.
-static OWNED: AtomicBool = AtomicBool::new(false);
+/// Serializes kernel calls with release. A caller must finish before another can remove the
+/// facility, and release must finish before another thread can conclude it is no longer owned.
+static OWNED: Mutex<bool> = Mutex::new(false);
 
 /// How long iotap keeps trying to flag a child the kernel cannot find yet, as it may still be
 /// being created.
@@ -211,12 +212,7 @@ impl Kdebug {
     /// kdebug decoder reads into a kernel buffer of about `buffer_events` records. With
     /// `children`, a process that a traced one starts is traced too, from when a read shows it.
     pub fn start(buffer_events: u32, pids: &[i32], children: bool) -> Result<Self, KdebugError> {
-        if OWNED.load(Ordering::SeqCst) {
-            return Err(KdebugError::AlreadyActive);
-        }
-        // Clears a stale session left by a crashed tracer; fails if a live tool owns kdebug.
-        remove().map_err(|e| KdebugError::from_os("KERN_KDREMOVE", e))?;
-        OWNED.store(true, Ordering::SeqCst);
+        claim()?;
         // From here on, dropping `session` tears the configuration down again.
         let mut session = Self {
             capacity: 0,
@@ -225,18 +221,18 @@ impl Kdebug {
         };
 
         let events = libc::c_int::try_from(buffer_events.max(1024)).unwrap_or(libc::c_int::MAX);
-        set_buffer_events(events).map_err(|e| KdebugError::from_os("KERN_KDSETBUF", e))?;
-        setup().map_err(|e| KdebugError::from_os("KERN_KDSETUP", e))?;
-        let info = buffer_info().map_err(|e| KdebugError::from_os("KERN_KDGETBUF", e))?;
+        configured("KERN_KDSETBUF", || set_buffer_events(events))?;
+        configured("KERN_KDSETUP", setup)?;
+        let info = configured("KERN_KDGETBUF", buffer_info)?;
         session.capacity = usize::try_from(info.nkdbufs).unwrap_or(0).max(1);
 
         let mut filter = TypeFilter::default();
         for (class, subclass) in codes::TRACED_CLASSES {
             filter.allow(class, subclass);
         }
-        set_typefilter(&mut filter).map_err(|e| KdebugError::from_os("KERN_KDSET_TYPEFILTER", e))?;
+        configured("KERN_KDSET_TYPEFILTER", || set_typefilter(&mut filter))?;
         flag_all(pids, |pid| session.add_pid(pid))?;
-        enable(true).map_err(|e| KdebugError::from_os("KERN_KDENABLE", e))?;
+        configured("KERN_KDENABLE", || enable(true))?;
         Ok(session)
     }
 
@@ -272,22 +268,21 @@ impl Tracer for Kdebug {
 
     /// Blocks until the kernel buffer is half full or `timeout` elapses.
     fn wait(&mut self, timeout: Duration) -> Result<(), KdebugError> {
-        owned()?;
         let millis = usize::try_from(timeout.as_millis()).unwrap_or(usize::MAX).max(1);
-        wait(millis).map_err(|e| KdebugError::from_os("KERN_KDBUFWAIT", e))
+        configured("KERN_KDBUFWAIT", || wait(millis))
     }
 
     /// A read that finds no records has seen every record stamped before it began. The
     /// children a read shows are flagged at once, and so are traced processes that ran exec.
     fn read(&mut self) -> Result<Read, KdebugError> {
-        owned()?;
+        drop(owned()?);
         if self.buf.len() != self.capacity {
             self.buf.resize(self.capacity, KdBuf::default());
         }
         let read_at = time::now_ticks();
-        let count = read(&mut self.buf).map_err(|e| KdebugError::from_os("KERN_KDREADTR", e))?;
+        let count = configured("KERN_KDREADTR", || read(&mut self.buf))?;
         let spawned = self.flags.take_up(&self.buf[..count], Instant::now(), |pid| {
-            set_pid(pid, true).is_ok()
+            configured("KERN_KDPIDTR", || set_pid(pid, true)).is_ok()
         });
         Ok(if count > 0 {
             Read {
@@ -307,11 +302,14 @@ impl Tracer for Kdebug {
     /// Flags `pid` for tracing. Calling it again for a flagged process is harmless, which is
     /// how a process that replaced its image with `exec` is picked up again.
     fn add_pid(&mut self, pid: i32) -> Result<(), KdebugError> {
-        owned()?;
-        set_pid(pid, true).map_err(|e| match e.raw_os_error() {
-            Some(libc::ESRCH | libc::EINVAL) => KdebugError::NoSuchProcess(pid),
-            _ => KdebugError::from_os("KERN_KDPIDTR", e),
-        })?;
+        match configured("KERN_KDPIDTR", || set_pid(pid, true)) {
+            Err(KdebugError::Sysctl { source, .. })
+                if matches!(source.raw_os_error(), Some(libc::ESRCH | libc::EINVAL)) =>
+            {
+                return Err(KdebugError::NoSuchProcess(pid));
+            }
+            result => result?,
+        }
         self.flags.flagged.insert(pid);
         Ok(())
     }
@@ -332,18 +330,50 @@ impl Drop for Kdebug {
 /// Fails once the facility was released, as a panic hook or a second signal may do while the
 /// reader still runs. The reader's next call would otherwise make this process the owner of the
 /// trace facility again, and leave it owned by a process that is about to exit.
-fn owned() -> Result<(), KdebugError> {
-    if OWNED.load(Ordering::SeqCst) {
-        Ok(())
+fn owned() -> Result<MutexGuard<'static, bool>, KdebugError> {
+    let owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *owned {
+        Ok(owned)
     } else {
         Err(KdebugError::Released)
     }
 }
 
+/// Acquires a fresh session. No allocation or callback runs while the kernel lock is held,
+/// so a panic hook can acquire it to release the facility.
+fn claim() -> Result<(), KdebugError> {
+    let result = {
+        let mut owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *owned {
+            return Err(KdebugError::AlreadyActive);
+        }
+        // Clears a stale session; fails if a live tool owns kdebug.
+        let result = remove();
+        if result.is_ok() {
+            *owned = true;
+        }
+        result
+    };
+    result.map_err(|e| KdebugError::from_os("KERN_KDREMOVE", e))
+}
+
+/// Only raw syscall wrappers run under this guard: allocations, decoding and callbacks stay
+/// outside it. Checking ownership and making the syscall together prevents a read racing
+/// `KERN_KDREMOVE` from silently acquiring the facility again during emergency exit.
+fn configured<T>(op: &'static str, call: impl FnOnce() -> io::Result<T>) -> Result<T, KdebugError> {
+    let result = {
+        let _owned = owned()?;
+        call()
+    };
+    result.map_err(|e| KdebugError::from_os(op, e))
+}
+
 /// Stops tracing and releases the facility if this process configured it. Safe to call from a
 /// panic hook; does nothing when no session is active.
 pub fn release() {
-    if OWNED.swap(false, Ordering::SeqCst) {
+    let mut owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *owned {
+        *owned = false;
         // Errors are ignored: this runs on shutdown paths where nothing better can be done,
         // and `KERN_KDREMOVE` also disables tracing.
         let _ = enable(false);
@@ -507,6 +537,27 @@ mod tests {
     fn a_released_session_cannot_be_used_again() {
         // No test starts a session, which needs root, so the facility is not owned here.
         assert!(matches!(owned(), Err(KdebugError::Released)));
+        assert!(matches!(
+            configured("KERN_KDREADTR", || panic!("called the kernel after release")),
+            Err::<(), _>(KdebugError::Released)
+        ));
+    }
+
+    #[test]
+    fn concurrent_release_waits_for_kernel_cleanup_to_finish() {
+        let releasing = OWNED.lock().unwrap();
+        let (done, finished) = std::sync::mpsc::channel();
+        let other = std::thread::spawn(move || {
+            // No session is owned, just as after the other release cleared OWNED but has
+            // not yet returned from KERN_KDREMOVE. This must still wait for that release.
+            release();
+            done.send(()).unwrap();
+        });
+        let early = finished.recv_timeout(Duration::from_millis(50));
+        drop(releasing);
+        assert_eq!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        finished.recv_timeout(Duration::from_secs(5)).unwrap();
+        other.join().unwrap();
     }
 
     #[test]
@@ -631,6 +682,6 @@ mod tests {
             matches!(err, KdebugError::NotPermitted | KdebugError::Busy),
             "{err:?}"
         );
-        assert!(!OWNED.load(Ordering::SeqCst));
+        assert!(!*OWNED.lock().unwrap());
     }
 }
