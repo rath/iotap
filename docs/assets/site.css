@@ -1,9 +1,11 @@
 /* The iotap website. Static, no build step. Colors follow the terminal UI's own: cyan marks what is
    selected, yellow a notice, red a failure; everything else is grey on dark glass.
 
-   The Latin fonts are subsets of the Latin script. The Korean, Chinese and Japanese pages set their
-   text in Pretendard, Noto Sans SC and Pretendard JP, each cut down to the characters those pages use
-   by scripts/site/subset_fonts.py, which its comment says how to run again after the text changes. */
+   The Latin fonts are subsets of the Latin script. Text is set in Atkinson Hyperlegible Next, which
+   draws I, l and 1, and O and 0, so that none passes for another: the page says I/O, PID and
+   io_uring in every other sentence. The Korean, Chinese and Japanese pages set their text in
+   Pretendard, Noto Sans SC and Pretendard JP, each cut down to the characters those pages use.
+   scripts/site/subset_fonts.py cuts all four, and its comment says how to run it again. */
 
 @font-face {
   font-family: "Hubot Sans";
@@ -15,9 +17,9 @@
 }
 
 @font-face {
-  font-family: "Mona Sans";
-  src: url("fonts/mona-sans-latin-wght.woff2") format("woff2");
-  font-weight: 200 900;
+  font-family: "Atkinson Hyperlegible Next";
+  src: url("fonts/atkinson-hyperlegible-next-latin-wght.woff2") format("woff2");
+  font-weight: 200 800;
   font-style: normal;
   font-display: swap;
 }
@@ -68,7 +70,7 @@
   --caution: #f2c14e;
   --fail: #ff7b72;
 
-  --sans: "Mona Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --sans: "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --display: "Hubot Sans", var(--sans);
   --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
@@ -81,19 +83,19 @@
    face was not.
    The pseudo-class is on the root only, so a language link on another page does not fetch the font. */
 :root:lang(ko) {
-  --sans: "Pretendard", "Mona Sans", ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --sans: "Pretendard", "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --display: var(--sans);
   --mono: "JetBrains Mono", "Pretendard", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 :root:lang(zh) {
-  --sans: "Noto Sans SC", "Mona Sans", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --sans: "Noto Sans SC", "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   --display: var(--sans);
   --mono: "JetBrains Mono", "Noto Sans SC", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }
 
 :root:lang(ja) {
-  --sans: "Pretendard JP", "Mona Sans", ui-sans-serif, system-ui, -apple-system, "Hiragino Sans", "Yu Gothic", "Meiryo", sans-serif;
+  --sans: "Pretendard JP", "Atkinson Hyperlegible Next", ui-sans-serif, system-ui, -apple-system, "Hiragino Sans", "Yu Gothic", "Meiryo", sans-serif;
   --display: var(--sans);
   --mono: "JetBrains Mono", "Pretendard JP", ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 }

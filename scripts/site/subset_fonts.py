@@ -2,14 +2,14 @@
 # requires-python = ">=3.9"
 # dependencies = ["fonttools[woff]==4.63.0"]
 # ///
-"""Cuts the fonts of the Korean, Chinese and Japanese pages down to the characters those pages use.
+"""Cuts the fonts of the Korean, Chinese and Japanese pages down to the characters those pages use,
+and the text face of the English pages down to the Latin script.
 
 The site's Latin faces ship as Latin subsets. Pretendard, Noto Sans SC and Pretendard JP hold
 thousands of Hangul syllables, Hanzi and kanji, megabytes each, of which a page uses a few hundred,
-so the face of each page
-holds only the characters its pages show, plus printable ASCII so that its Latin matches. That
-means the fonts must be cut again whenever the text of those pages changes, from the full fonts,
-which the repository does not keep:
+so the face of each page holds only the characters its pages show, plus printable ASCII so that
+its Latin matches. That means the fonts must be cut again whenever the text of those pages
+changes, from the full fonts, which the repository does not keep:
 
     uv run scripts/site/subset_fonts.py --pretendard PretendardVariable.ttf \\
         --noto-sans-sc NotoSansSC-VF.ttf --pretendard-jp PretendardJPVariable.ttf
@@ -18,6 +18,16 @@ PretendardVariable.ttf and PretendardJPVariable.ttf are public/variable/*.ttf in
 PretendardJP release zips (https://github.com/orioncactus/pretendard/releases, v1.3.9 when this
 was written) and NotoSansSC-VF.ttf is Sans/Variable/TTF/Subset/NotoSansSC-VF.ttf in the noto-cjk
 repository (https://github.com/notofonts/noto-cjk). Each option alone cuts that font only.
+
+Atkinson Hyperlegible Next, which sets the English pages, is cut to the characters of the Latin
+script that the site's other Latin subsets hold, whatever the pages say, so their text can change
+without a new cut:
+
+    uv run scripts/site/subset_fonts.py \\
+        --atkinson-hyperlegible-next 'AtkinsonHyperlegibleNext[wght].ttf'
+
+That file is ofl/atkinsonhyperlegiblenext/AtkinsonHyperlegibleNext[wght].ttf in the Google Fonts
+repository (https://github.com/google/fonts), version 2.001 when this was written.
 
 A character a page gains that its font lacks falls back to a system font, which is easy to miss,
 so this fails when a font cannot supply a character of its pages.
@@ -54,6 +64,36 @@ FACES = {
         "out": FONTS / "pretendard-jp-ja-wght.woff2",
     },
 }
+
+# The face that is cut to a script, not to its pages, and the file it is written to.
+LATIN_FACES = {
+    "atkinson_hyperlegible_next": FONTS / "atkinson-hyperlegible-next-latin-wght.woff2",
+}
+
+# The Latin script as the site's Latin subsets have it: Basic Latin and Latin-1, the few letters
+# and marks beyond them that western European languages need, and the punctuation of running
+# text. A face is cut to those of them it has.
+LATIN = [
+    (0x0020, 0x007E),
+    (0x00A0, 0x00FF),
+    (0x0131, 0x0131),
+    (0x0152, 0x0153),
+    (0x02C6, 0x02C6),
+    (0x02DA, 0x02DA),
+    (0x02DC, 0x02DC),
+    (0x0300, 0x0304),
+    (0x0308, 0x0308),
+    (0x2013, 0x2014),
+    (0x2018, 0x201A),
+    (0x201C, 0x201E),
+    (0x2022, 0x2022),
+    (0x2026, 0x2026),
+    (0x2039, 0x203A),
+    (0x2044, 0x2044),
+    (0x20AC, 0x20AC),
+    (0x2122, 0x2122),
+    (0x2212, 0x2212),
+]
 
 # Attributes whose values the page shows: data-label becomes the row labels of the comparison
 # table on narrow screens, data-copied the words of a copy button once it has copied.
@@ -129,10 +169,27 @@ def main() -> int:
     parser.add_argument("--pretendard", type=Path, help="the full PretendardVariable.ttf")
     parser.add_argument("--noto-sans-sc", type=Path, help="the full NotoSansSC-VF.ttf")
     parser.add_argument("--pretendard-jp", type=Path, help="the full PretendardJPVariable.ttf")
+    parser.add_argument(
+        "--atkinson-hyperlegible-next",
+        type=Path,
+        help="the full AtkinsonHyperlegibleNext[wght].ttf",
+    )
     args = parser.parse_args()
     sources = {name: getattr(args, name) for name in FACES if getattr(args, name)}
-    if not sources:
+    latin_sources = {name: getattr(args, name) for name in LATIN_FACES if getattr(args, name)}
+    if not sources and not latin_sources:
         parser.error("name at least one font to cut")
+
+    for name, source in latin_sources.items():
+        cmap = TTFont(str(source)).getBestCmap()
+        latin = {chr(c) for first, last in LATIN for c in range(first, last + 1)}
+        chars = {c for c in latin if ord(c) in cmap}
+        out = LATIN_FACES[name]
+        glyphs, size = cut(source, chars, out)
+        print(
+            f"{out.relative_to(ROOT)}: {len(chars)} characters of the Latin script; "
+            f"{glyphs} glyphs, {size:,} bytes"
+        )
 
     failed = False
     for name, source in sources.items():
