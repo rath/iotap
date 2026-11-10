@@ -1013,8 +1013,9 @@ kbd {
 /* Hangul, Hanzi and kana stand taller and wider than condensed Latin: the headings are set smaller,
    on taller lines, without the negative tracking, and the paragraphs on taller lines too. Korean
    breaks lines between words only, as its readers expect; Chinese and Japanese break anywhere,
-   except that Japanese keeps a prolonged sound mark or small kana off the start of a line, and its
-   headline breaks only between the phrases marked in it, so it is set to fit two of them a line. */
+   except that Japanese keeps a prolonged sound mark or small kana off the start of a line. Their
+   headings break only between the phrases marked in them, since a break anywhere splits a word
+   such as トレース or 安装, and the Japanese headline is set to fit two phrases a line. */
 
 :root:lang(ko) body,
 :root:lang(zh) body,

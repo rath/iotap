@@ -161,7 +161,7 @@
     <section class="sec" id="why" aria-labelledby="why-title">
       <div class="wrap grid">
         <div class="say">
-          <h2 id="why-title">よくあるツールは、それぞれ一部分しか見せてくれない</h2>
+          <h2 id="why-title"><span class="phrase">よくあるツールは、</span><span class="phrase">それぞれ</span><span class="phrase">一部分しか</span><span class="phrase">見せてくれない</span></h2>
           <p>マシンの何かが忙しそうで、何のせいか知りたい。あるプロセスがディスクを読み書きし続けている、入れたばかりのアプリが頼んでもいないどこかと通信している、ビルドのある工程が遅くて I/O が怪しい、あるいはプログラムが何度もエラーになるので、どのファイルや接続でつまずいているのか見たい。そんなときがあります。</p>
           <p>iotap はその断片をひとつにまとめます。行き来したバイト、そのバイトの持ち主であるプロセス、そして行き先のファイルやエンドポイントを。</p>
         </div>
@@ -184,7 +184,7 @@
     <section class="sec" id="usage" aria-labelledby="usage-title">
       <div class="wrap grid">
         <div class="say">
-          <h2 id="usage-title">何を見るかを選ぶ</h2>
+          <h2 id="usage-title"><span class="phrase">何を</span><span class="phrase">見るかを</span><span class="phrase">選ぶ</span></h2>
           <p>対象はプロセス ID か名前です。名前を渡すと、プロセス名、実行ファイル名、最初の引数のいずれかが（大文字小文字を区別せず）一致する実行中のプロセスをすべて対象にし、あとからその名前で起動したプロセスも続けて追跡します。</p>
           <p><code>-f</code> を付けると、追跡中のプロセスが起動したプロセスも追跡します。開始時にすでに動いていたものも、あとから起動したものも。</p>
         </div>
@@ -201,7 +201,7 @@ sudo iotap -q -d 10 Finder     <span class="c"># 10 秒後に集計だけ</span>
     <section class="sec" id="output" aria-labelledby="output-title">
       <div class="wrap grid stack">
         <div class="say">
-          <h2 id="output-title">ひとつのトレース、四つの読み方</h2>
+          <h2 id="output-title"><span class="phrase">ひとつの</span><span class="phrase">トレース、</span><span class="phrase">四つの</span><span class="phrase">読み方</span></h2>
           <p>イベントストリームは上で見たとおりです。追跡が終わると iotap が集計します。長く動くプロセスなら、ターミナル UI で同じ表をリアルタイムに見られます。JSON Lines にすれば <code>jq</code> に流したりログとして残したりでき、記録しておけば、あとから root なしで、どの形式でも再生できます。</p>
         </div>
         <div class="tabs">
@@ -319,7 +319,7 @@ iotap --replay t.iotaprec              <span class="c"># 同じ出力をもう�
     <section class="sec" id="how" aria-labelledby="how-title">
       <div class="wrap grid">
         <div class="say">
-          <h2 id="how-title">カーネルがすでに記録しているものを読むだけ</h2>
+          <h2 id="how-title"><span class="phrase">カーネルが</span><span class="phrase">すでに</span><span class="phrase">記録している</span><span class="phrase">ものを</span><span class="phrase">読むだけ</span></h2>
           <p>プログラムが行う read、write、open、connect はすべてシステムコールで、カーネルは頼めば、呼び出しが起きたその都度ひとつずつ記録してくれます。どのプロセスからの呼び出しか、引数と結果がどうだったかまで。iotap はその記録を読みます。</p>
           <p>デバッガを付けることも、コードを注入することも、見ているプログラムに手を加えることもありません。</p>
         </div>
@@ -364,7 +364,7 @@ iotap --replay t.iotaprec              <span class="c"># 同じ出力をもう�
       <div class="wrap">
         <div class="grid">
           <div class="say">
-            <h2 id="install-title">Homebrew で入れて、追跡を始める</h2>
+            <h2 id="install-title"><span class="phrase">Homebrew で</span><span class="phrase">入れて、</span><span class="phrase">追跡を</span><span class="phrase">始める</span></h2>
             <p>Apple Silicon Mac と ARM64・x86-64 Linux には、Homebrew でビルド済みバイナリをインストールできます。Rust のインストールは不要です。</p>
             <p>Homebrew がなければ、<a href="https://brew.sh/">先にインストールしてください</a>。必要なライブラリは Homebrew が管理します。Homebrew 自体の OS 要件も適用されます。</p>
             <p>追跡には <code>sudo</code> が必要です。Linux では BPF とシステムコールトレースポイントを備えたカーネル 5.8 以降が必要です。保存した記録の再生には root 権限は要りません。</p>

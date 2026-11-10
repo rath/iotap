@@ -116,7 +116,7 @@
 
   <main id="main">
     <section class="wrap hero" aria-labelledby="title">
-      <h1 id="title">看清一个进程到底在对你的文件和网络做什么。</h1>
+      <h1 id="title"><span class="phrase">看清</span><span class="phrase">一个进程</span><span class="phrase">到底在</span><span class="phrase">对你的文件</span><span class="phrase">和网络</span><span class="phrase">做什么。</span></h1>
       <p class="lede">在 macOS 和 Linux 上跟踪进程的文件与网络 I/O，实时查看路径、地址、字节数和调用耗时。</p>
       <div class="quick-install">
         <div class="cmd has-copy install-command">
@@ -161,7 +161,7 @@
     <section class="sec" id="why" aria-labelledby="why-title">
       <div class="wrap grid">
         <div class="say">
-          <h2 id="why-title">常用工具各自只能看到一部分</h2>
+          <h2 id="why-title"><span class="phrase">常用工具</span><span class="phrase">各自</span><span class="phrase">只能看到</span><span class="phrase">一部分</span></h2>
           <p>机器上有东西在忙，你想知道到底在忙什么：某个进程正在狂啃磁盘；刚装的应用在跟一个你根本没让它连的地方通信；构建慢得可疑，你怀疑是 I/O；或者某个程序老是出错，你想看看它究竟栽在哪个文件或哪条连接上。</p>
           <p>iotap 把这些碎片拼在一起：字节数、这些字节属于哪个进程，以及去往哪个文件或端点。</p>
         </div>
@@ -184,7 +184,7 @@
     <section class="sec" id="usage" aria-labelledby="usage-title">
       <div class="wrap grid">
         <div class="say">
-          <h2 id="usage-title">选择要监视的对象</h2>
+          <h2 id="usage-title"><span class="phrase">选择</span><span class="phrase">要监视的</span><span class="phrase">对象</span></h2>
           <p>目标可以是进程 ID，也可以是名称。给名称时，凡是进程名、可执行文件名或第一个参数与之相同（不区分大小写）的正在运行的进程，都在跟踪之列；之后以该名称启动的进程也会一并跟踪。</p>
           <p>加上 <code>-f</code>，被跟踪进程启动的每一个进程也一并跟踪，无论是开始时就已在运行的，还是之后才启动的。</p>
         </div>
@@ -201,7 +201,7 @@ sudo iotap -q -d 10 Finder     <span class="c"># 10 秒后只输出汇总</span>
     <section class="sec" id="output" aria-labelledby="output-title">
       <div class="wrap grid stack">
         <div class="say">
-          <h2 id="output-title">一次跟踪，四种读法</h2>
+          <h2 id="output-title"><span class="phrase">一次跟踪，</span><span class="phrase">四种读法</span></h2>
           <p>事件流就是你在上面看到的那样。跟踪结束时，iotap 会给出汇总。对于运行较久的进程，终端界面会实时显示同样的表格；JSON Lines 可以交给 <code>jq</code> 处理，或存成日志；录制下来的跟踪记录则可以稍后以上述任一形式回放，而且不需要 root。</p>
         </div>
         <div class="tabs">
@@ -319,7 +319,7 @@ iotap --replay t.iotaprec              <span class="c"># 同样的输出，无�
     <section class="sec" id="how" aria-labelledby="how-title">
       <div class="wrap grid">
         <div class="say">
-          <h2 id="how-title">它只是读取内核本来就在记录的东西</h2>
+          <h2 id="how-title"><span class="phrase">它只是</span><span class="phrase">读取内核</span><span class="phrase">本来就在</span><span class="phrase">记录的</span><span class="phrase">东西</span></h2>
           <p>程序的每一次 read、write、open 和 connect 都是系统调用，而内核可以按要求在每一次调用发生时把它记录下来，并附上发起调用的进程、参数和结果。iotap 读的就是这份记录。</p>
           <p>它不挂调试器，不注入代码，也不改动所监视的程序。</p>
         </div>
@@ -364,7 +364,7 @@ iotap --replay t.iotaprec              <span class="c"># 同样的输出，无�
       <div class="wrap">
         <div class="grid">
           <div class="say">
-            <h2 id="install-title">用 Homebrew 安装，即可开始跟踪</h2>
+            <h2 id="install-title"><span class="phrase">用 Homebrew</span><span class="phrase">安装，</span><span class="phrase">即可</span><span class="phrase">开始跟踪</span></h2>
             <p>Homebrew 为 Apple Silicon Mac 和 ARM64、x86-64 Linux 安装预编译的二进制文件，无需安装 Rust 工具链。</p>
             <p>还没有 Homebrew？请<a href="https://brew.sh/">先安装 Homebrew</a>。运行所需的库由 Homebrew 管理，同时也须满足 Homebrew 自身的操作系统要求。</p>
             <p>跟踪需要 <code>sudo</code>。Linux 需要 5.8 或更高版本的内核，并支持 BPF 和系统调用跟踪点。回放已保存的记录不需要 root 权限。</p>
