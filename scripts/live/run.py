@@ -1,9 +1,8 @@
-"""Runs the live checks of README.md ("Checking against a live kernel") for this system and judges
-each expectation.
+"""Runs the live checks of manual/live-checks.md for this system and judges each expectation.
 
     python3 scripts/live/run.py [--bin PATH] [--list] [CHECK ...]
 
-CHECK picks checks by their number in README.md; all of them run by default. Run it in a
+CHECK picks checks by their number in manual/live-checks.md; all of them run by default. Run it in a
 terminal where sudo holds an approval, given there with `sudo -v`: every root step uses
 `sudo -n`, and the run ends with `sudo -k`. On macOS, `open -a Terminal scripts/live/macos.command`
 asks for the approval, with Touch ID where sudo takes it, and runs this.
@@ -90,7 +89,7 @@ def main():
         nargs="*",
         type=int,
         metavar="CHECK",
-        help="numbers of the checks to run, as README.md numbers them",
+        help="numbers of the checks to run, as manual/live-checks.md numbers them",
     )
     parser.add_argument("--bin", help="the iotap to check; target/release/iotap by default")
     parser.add_argument("--list", action="store_true", help="list the checks and exit")

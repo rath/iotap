@@ -354,7 +354,7 @@ iotap --replay t.iotaprec              <span class="c"># 같은 출력을 다시
           </div>
           <div>
             <dt>보지 못하는 것</dt>
-            <dd>메모리 맵 파일 I/O, 그리고 페이지 캐시 writeback처럼 커널이 프로세스 대신 하는 I/O는 보지 못합니다. Linux에서는 io_uring이나 libaio로 넣은 I/O도 마찬가지입니다. 나머지는 README의 <a href="https://github.com/rath/iotap#limitations">Limitations</a> 절에 있습니다.</dd>
+            <dd>메모리 맵 파일 I/O, 그리고 페이지 캐시 writeback처럼 커널이 프로세스 대신 하는 I/O는 보지 못합니다. Linux에서는 io_uring이나 libaio로 넣은 I/O도 마찬가지입니다. 나머지는 <a href="https://github.com/rath/iotap/blob/main/manual/limitations.md">Limitations</a> 문서에 있습니다.</dd>
           </div>
         </dl>
       </div>
@@ -387,7 +387,7 @@ iotap --replay t.iotaprec              <span class="c"># 같은 출력을 다시
             </div>
           </div>
         </div>
-        <p class="download-note"><a href="https://github.com/rath/iotap/releases/latest">릴리스 바이너리를 직접 받아서</a> SHA256SUMS로 검증할 수도 있습니다. Linux 다운로드에는 glibc 2.28 이상, libelf, zlib가 필요합니다. <a href="https://github.com/rath/iotap#install-and-update">필요한 패키지</a>를 확인하세요.</p>
+        <p class="download-note"><a href="https://github.com/rath/iotap/releases/latest">릴리스 바이너리를 직접 받아서</a> SHA256SUMS로 검증할 수도 있습니다. Linux 다운로드에는 glibc 2.28 이상, libelf, zlib가 필요합니다. <a href="https://github.com/rath/iotap/blob/main/manual/install.md#release-archives">필요한 패키지</a>를 확인하세요.</p>
         <details class="source-install" id="source">
           <summary>소스에서 빌드하기 — Intel Mac 포함</summary>
           <div class="grid">

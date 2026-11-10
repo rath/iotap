@@ -1,4 +1,4 @@
-"""The live checks on macOS, numbered as in README.md."""
+"""The live checks on macOS, numbered as in manual/live-checks.md."""
 
 import json
 import os
@@ -561,7 +561,7 @@ def lab(run):
         elif os.path.normpath(got) == os.path.normpath(truth):
             verdict = "same file"
         elif got.startswith("…") and truth.endswith(got[1:]):
-            # Only the end of a path too long for the trace, as README.md says.
+            # Only the end of a path too long for the trace, as manual/limitations.md says.
             verdict = "tail"
         else:
             verdict = "WRONG"
@@ -581,7 +581,7 @@ def lab(run):
                 missing = True
             elif os.path.normpath(target[key]) != os.path.normpath(want[key]):
                 return "WRONG"
-        # A short-lived socket may be gone before iotap can look it up, as README.md says.
+        # A short-lived socket may be gone before iotap can look it up (manual/limitations.md).
         return "partial" if missing else "exact"
 
     for case in lab_run["sockets"]:

@@ -26,7 +26,7 @@ PROGRAMS = os.path.join(HERE, "programs.py")
 
 
 class Check:
-    """One numbered check of README.md's "Checking against a live kernel", for one system."""
+    """One numbered check of manual/live-checks.md, for one system."""
 
     def __init__(self, system, number, title, function):
         self.system = system

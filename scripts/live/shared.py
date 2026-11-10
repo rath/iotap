@@ -176,7 +176,7 @@ def argv0_names(run):
         # Past the two seconds in which a new process is checked again, nothing changes on macOS.
         run.expect(
             rc == 0 and f"now tracing {late.pid} (" not in said,
-            "one that takes it four seconds after it starts is not, as README.md says",
+            "one that takes it four seconds after it starts is not, as manual/limitations.md says",
         )
     else:
         run.expect(

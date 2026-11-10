@@ -1,4 +1,4 @@
-"""The live checks on Linux, numbered as in README.md."""
+"""The live checks on Linux, numbered as in manual/live-checks.md."""
 
 import filecmp
 import json

@@ -106,6 +106,7 @@ jobs:
           name="iotap-$RELEASE_TARGET"
           mkdir -p "dist/$name" unpacked
           cp target/release/iotap LICENSE README.md CHANGELOG.md "dist/$name/"
+          cp -R manual "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           tar -C unpacked -xzf "dist/$name.tar.gz"
           test "$("unpacked/$name/iotap" --version)" = "iotap $RELEASE_VERSION"

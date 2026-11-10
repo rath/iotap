@@ -49,13 +49,14 @@ checks both.
 - Tests must not need root. Kernel-facing behaviour is covered by synthetic record streams built
   with `trace::kdebug::synth` and `trace::linux::synth`, the TUI by rendering into ratatui's
   `TestBackend`. After changing anything under `src/sys/`, `src/reader.rs`, the syscall tables,
-  `csrc/` or `bpf/`, run the root-only checks in README.md ("Checking against a live kernel") on
-  each system the change affects, as "Running the live checks" says, and say which ones you ran.
+  `csrc/` or `bpf/`, run the root-only checks in `manual/live-checks.md` on each system the
+  change affects, as "Running the live checks" says, and say which ones you ran.
 
 ## Running the live checks
 
-`scripts/live/run.py` runs the checks in README.md for the system it runs on, prints PASS or FAIL
-for each expectation and a tally at the end, and exits with 0 only when every expectation held.
+`scripts/live/run.py` runs the checks in `manual/live-checks.md` for the system it runs on, prints
+PASS or FAIL for each expectation and a tally at the end, and exits with 0 only when every
+expectation held.
 `run.py 3 8` runs only those checks, and `--list` names them. It checks `target/release/iotap`,
 so build that first, and writes every output to `target/live/`, the verdicts to
 `target/live/run.log` as well.
@@ -150,9 +151,11 @@ without it they are skipped. When changing the scripts:
 | `csrc/iotap_shim.c` | Flattens the libproc descriptor structs the `libc` crate lacks |
 | `bpf/iotap.bpf.c` | iotap's eBPF program: pairs each traced call's entry and return and writes one record per call, and one per process exit, in the layout `trace::linux::Record` reads; for `--children` it traces the processes traced ones start, from their start, with a record of each |
 | `tests/replay.rs` | Runs the built binary on recordings made the way a live trace makes them |
+| `README.md` | The front page GitHub shows: what iotap is for, one example, how to install and start, what it does with root, and links into `manual/`. Keep it short; a detail belongs on a page of `manual/` |
+| `manual/` | The manual, Markdown that GitHub renders and release archives carry: `README.md` lists its pages, for installing, usage, output, the terminal UI, network, recordings, root, how it works and limitations. `live-checks.md` numbers the live checks, and `scripts/live/` goes by those numbers. Not `docs/`, which is the website |
 | `docs/` | The website at iotap.told.me, served by GitHub Pages from this directory: static HTML, CSS and JS with self-hosted fonts and no build step; `CNAME` names the domain. `index.html` is the English page, `ko/`, `zh/` and `ja/` the Korean, Simplified Chinese and Japanese ones, the same page translated by hand, each linking the others with `hreflang`; `assets/og.jpg`, `og-ko.jpg`, `og-zh.jpg` and `og-ja.jpg` are the cards link previews show, rendered from `assets/og-card*.html` as their comments say, and scrapers cache a card under its URL, so a new card takes a new file name. The Korean, Chinese and Japanese pages are set in Pretendard, Noto Sans SC and Pretendard JP, cut down to the characters those pages use: after changing their text, cut them again with `scripts/site/subset_fonts.py` |
 | `scripts/site/` | `subset_fonts.py` cuts the fonts of the Korean, Chinese and Japanese pages to the characters the pages show, from the full fonts, which its docstring says where to get |
-| `scripts/live/` | The live checks: `run.py` runs README.md's checks for this system with the user's sudo and judges each expectation; `macos.py`, `linux.py` and `shared.py` hold the checks, `harness.py` what they share, `tui.py` drives the terminal UI in a pseudo-terminal, `programs.py` holds programs for them to trace, and `macos.command` starts a run in Terminal.app |
+| `scripts/live/` | The live checks: `run.py` runs the checks of `manual/live-checks.md` for this system with the user's sudo and judges each expectation; `macos.py`, `linux.py` and `shared.py` hold the checks, `harness.py` what they share, `tui.py` drives the terminal UI in a pseudo-terminal, `programs.py` holds programs for them to trace, and `macos.command` starts a run in Terminal.app |
 
 ## Commits
 
