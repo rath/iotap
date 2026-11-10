@@ -862,6 +862,31 @@ h3 {
   border-bottom-color: var(--tap);
 }
 
+/* On a narrow screen the tabs keep to one line, set a little smaller, and the line scrolls
+   sideways where it is still too long: wrapped, the last tab took a row of its own and left the
+   others' underline in mid-air. The rule under them is drawn inside the list, which now clips
+   what hangs out of it, and the focus ring is drawn inside the tab for the same reason. */
+@media (max-width: 34rem) {
+  .js .tablist {
+    flex-wrap: nowrap;
+    gap: 0 1rem;
+    overflow-x: auto;
+    border-bottom: 0;
+    box-shadow: inset 0 -1px var(--rule);
+    scrollbar-width: none;
+  }
+
+  .tab {
+    flex: none;
+    margin-bottom: 0;
+    font-size: 0.875rem;
+  }
+
+  .tab:focus-visible {
+    outline-offset: -2px;
+  }
+}
+
 .panel + .panel {
   margin-top: 3rem;
 }
