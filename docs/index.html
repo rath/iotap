@@ -260,6 +260,7 @@ sudo iotap -q -d 10 Finder     <span class="c"># summary only, after 10 seconds<
               <li><kbd>p</kbd> pause the view; tracing goes on</li>
               <li><kbd>y</kbd> copy the selected path or address</li>
               <li><kbd>i</kbd> traffic of each network interface</li>
+              <li><kbd>v</kbd> on macOS, measured traffic or socket calls</li>
               <li><kbd>q</kbd> quit and print the summary</li>
             </ul>
           </section>
@@ -329,6 +330,10 @@ iotap --replay t.iotaprec              <span class="c"># the same output again, 
           <div>
             <dt>On Linux</dt>
             <dd>iotap loads a small eBPF program of its own onto the kernel's syscall tracepoints. The kernel verifies it before running it and unloads it when iotap exits.</dd>
+          </div>
+          <div>
+            <dt>Measured traffic, on macOS</dt>
+            <dd>On macOS iotap also reads the system's own network statistics for the processes it traces. They count TCP and UDP traffic that makes no ordinary socket calls, such as Skywalk's, which the syscall record never shows. iotap keeps the two accounts apart: a table of its own in the summary, and a Traffic view in the terminal UI.</dd>
           </div>
           <div>
             <dt>Why it needs sudo</dt>

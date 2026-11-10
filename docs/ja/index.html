@@ -262,6 +262,7 @@ sudo iotap -q -d 10 Finder     <span class="c"># 10 秒後に集計だけ</span>
               <li><kbd>p</kbd> 表示だけ止める。追跡は続く</li>
               <li><kbd>y</kbd> 選択したパスやアドレスをコピー</li>
               <li><kbd>i</kbd> ネットワークインターフェースごとのトラフィック</li>
+              <li><kbd>v</kbd> macOS で計測トラフィックとソケット呼び出しを切り替え</li>
               <li><kbd>q</kbd> 終了して集計を表示</li>
             </ul>
           </section>
@@ -331,6 +332,10 @@ iotap --replay t.iotaprec              <span class="c"># 同じ出力をもう�
           <div>
             <dt>Linux では</dt>
             <dd>iotap 自身の小さな eBPF プログラムをカーネルのシステムコールトレースポイントに取り付けます。カーネルは実行前にそれを検証し、iotap が終了すると取り外します。</dd>
+          </div>
+          <div>
+            <dt>macOS が計測したトラフィック</dt>
+            <dd>macOS では、追跡するプロセスについてシステム自身が持つネットワーク統計も読み取ります。Skywalk のように通常のソケット呼び出しを通らず、システムコールの記録には現れない TCP・UDP のトラフィックも、ここで数えられます。二つの数値は混ぜずに別々に扱い、集計では専用の表に、ターミナル UI では Traffic ビューに表示します。</dd>
           </div>
           <div>
             <dt>sudo が必要な理由</dt>

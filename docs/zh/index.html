@@ -262,6 +262,7 @@ sudo iotap -q -d 10 Finder     <span class="c"># 10 秒后只输出汇总</span>
               <li><kbd>p</kbd> 暂停画面，跟踪仍在继续</li>
               <li><kbd>y</kbd> 复制所选行的路径或地址</li>
               <li><kbd>i</kbd> 查看各网络接口的流量</li>
+              <li><kbd>v</kbd> 在 macOS 上切换实测流量与套接字调用</li>
               <li><kbd>q</kbd> 退出并打印汇总</li>
             </ul>
           </section>
@@ -331,6 +332,10 @@ iotap --replay t.iotaprec              <span class="c"># 同样的输出，无�
           <div>
             <dt>在 Linux 上</dt>
             <dd>iotap 把自己的一个小型 eBPF 程序挂到内核的系统调用跟踪点上。内核在运行前会校验它，并在 iotap 退出时将其卸载。</dd>
+          </div>
+          <div>
+            <dt>macOS 测得的流量</dt>
+            <dd>在 macOS 上，iotap 还会读取系统为被跟踪进程维护的网络统计。像 Skywalk 这样不经过普通套接字调用的 TCP、UDP 流量，在系统调用记录里看不到，却会计入这份统计。两套数字分开保存，不会混在一起：在汇总中单独成表，在终端界面中是 Traffic 视图。</dd>
           </div>
           <div>
             <dt>为什么需要 sudo</dt>

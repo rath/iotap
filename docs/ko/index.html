@@ -262,6 +262,7 @@ sudo iotap -q -d 10 Finder     <span class="c"># 10초 뒤 요약만</span></cod
               <li><kbd>p</kbd> 화면만 멈춤, 추적은 계속</li>
               <li><kbd>y</kbd> 선택한 경로나 주소 복사</li>
               <li><kbd>i</kbd> 네트워크 인터페이스별 트래픽</li>
+              <li><kbd>v</kbd> macOS에서 측정 트래픽과 소켓 호출 전환</li>
               <li><kbd>q</kbd> 종료하고 요약 출력</li>
             </ul>
           </section>
@@ -331,6 +332,10 @@ iotap --replay t.iotaprec              <span class="c"># 같은 출력을 다시
           <div>
             <dt>Linux에서는</dt>
             <dd>iotap이 직접 만든 작은 eBPF 프로그램을 커널의 시스템 콜 트레이스포인트에 붙입니다. 커널이 실행 전에 검증하고, iotap이 끝나면 떼어냅니다.</dd>
+          </div>
+          <div>
+            <dt>macOS가 측정한 트래픽</dt>
+            <dd>macOS에서는 추적하는 프로세스에 대해 시스템이 직접 세어 둔 네트워크 통계도 함께 읽습니다. Skywalk처럼 일반 소켓 호출을 거치지 않아 시스템 콜 기록에는 나오지 않는 TCP·UDP 트래픽까지 여기에 잡힙니다. 두 수치는 섞지 않고 따로 둡니다. 요약에서는 별도의 표로, 터미널 UI에서는 Traffic 보기로 나옵니다.</dd>
           </div>
           <div>
             <dt>sudo가 필요한 이유</dt>
