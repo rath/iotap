@@ -109,7 +109,6 @@ def cut(source: Path, chars: set[str], out: Path) -> tuple[int, int]:
     font so that its license and reserved name travel with it. Returns the counts of the glyphs
     kept and of the bytes written."""
     options = subset.Options()
-    options.flavor = "woff2"
     options.name_IDs = ["*"]
     options.hinting = False
     options.desubroutinize = True
@@ -118,6 +117,9 @@ def cut(source: Path, chars: set[str], out: Path) -> tuple[int, int]:
     subsetter.populate(text="".join(sorted(chars)))
     subsetter.subset(font)
     out.parent.mkdir(parents=True, exist_ok=True)
+    # The font's own flavor decides how it is saved; the subsetter's option of that name is read
+    # only by its command line, and without this the file is an uncompressed TrueType font.
+    font.flavor = "woff2"
     font.save(str(out))
     return len(font.getGlyphOrder()), out.stat().st_size
 
