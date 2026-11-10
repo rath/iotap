@@ -334,8 +334,8 @@ iotap --replay t.iotaprec              <span class="c"># 同样的输出，无�
             <dd>iotap 把自己的一个小型 eBPF 程序挂到内核的系统调用跟踪点上。内核在运行前会校验它，并在 iotap 退出时将其卸载。</dd>
           </div>
           <div>
-            <dt>macOS 测得的流量</dt>
-            <dd>在 macOS 上，iotap 还会读取系统为被跟踪进程维护的网络统计。像 Skywalk 这样不经过普通套接字调用的 TCP、UDP 流量，在系统调用记录里看不到，却会计入这份统计。两套数字分开保存，不会混在一起：在汇总中单独成表，在终端界面中是 Traffic 视图。</dd>
+            <dt>macOS 实测的流量</dt>
+            <dd>在 macOS 上，iotap 还会读取系统为被跟踪进程维护的网络统计。像 Skywalk 这样不经过普通套接字调用的 TCP 和 UDP 流量，在系统调用记录里看不到，却会计入这份统计。两套数字分开统计，不会混在一起：在汇总中单独成表，在终端界面中则是 Traffic 视图。</dd>
           </div>
           <div>
             <dt>为什么需要 sudo</dt>
@@ -369,7 +369,7 @@ iotap --replay t.iotaprec              <span class="c"># 同样的输出，无�
       <div class="wrap">
         <div class="grid">
           <div class="say">
-            <h2 id="install-title"><span class="phrase">用 Homebrew</span><span class="phrase">安装，</span><span class="phrase">即可</span><span class="phrase">开始跟踪</span></h2>
+            <h2 id="install-title"><span class="phrase">用 Homebrew</span> <span class="phrase">安装，</span><span class="phrase">即可</span><span class="phrase">开始跟踪</span></h2>
             <p>Homebrew 为 Apple Silicon Mac 和 ARM64、x86-64 Linux 安装预编译的二进制文件，无需安装 Rust 工具链。</p>
             <p>还没有 Homebrew？请<a href="https://brew.sh/">先安装 Homebrew</a>。运行所需的库由 Homebrew 管理，同时也须满足 Homebrew 自身的操作系统要求。</p>
             <p>跟踪需要 <code>sudo</code>。Linux 需要 5.8 或更高版本的内核，并支持 BPF 和系统调用跟踪点。回放已保存的记录不需要 root 权限。</p>
