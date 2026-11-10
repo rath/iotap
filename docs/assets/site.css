@@ -540,6 +540,61 @@ h1 {
   visibility: hidden;
 }
 
+/* The example trace is as wide as iotap prints it, 125 columns, and where the page has that much
+   room it shows them all. Where it does not, scrolling sideways hid the column the page is about,
+   the file or the endpoint, so the trace gives up what says least instead. Short of the full
+   width it leaves out the time, the process ID and the descriptor. Narrower still, as on a phone,
+   each call takes two lines: the call with its sizes and latency, then where it went. The columns
+   are spans that hold their own padding, so the full line reads exactly as the terminal has it. */
+
+.hero .trace {
+  container-type: inline-size;
+}
+
+@container (width < 65rem) {
+  .cols .at,
+  .cols .pid,
+  .cols .fd {
+    display: none;
+  }
+}
+
+@container (width < 52rem) {
+  /* The longest target of the example has 46 characters, each 0.6em wide. The text is set as
+     large as lets them fit one line, down to a size below which reading it is work; on a screen
+     too narrow even for that, the target breaks at its arrow. */
+  .hero .term {
+    font-size: clamp(0.67rem, calc((100cqi - 1.9rem) / 27.8), 0.75rem);
+  }
+
+  .hero .ln {
+    min-width: 0;
+    padding-inline: 1.2rem 0.7rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .hero .ln::before {
+    left: 0.35rem;
+  }
+
+  .hero .cols {
+    display: grid;
+    grid-template-columns: 9ch 10ch 8ch 10ch 1fr;
+    padding-block: 0.3rem;
+  }
+
+  .cols .req,
+  .cols .res,
+  .cols .lat {
+    text-align: right;
+  }
+
+  .cols .to {
+    grid-column: 1 / -1;
+  }
+}
+
 .story {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));

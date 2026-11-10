@@ -135,12 +135,12 @@
         </div>
         <div class="term" role="group" aria-label="Example output of sudo iotap curl" tabindex="0">
         <div class="ln dm" data-pause="420">iotap: tracing 4242 (curl); press Ctrl-C to stop</div>
-        <div class="ln dm" data-pause="260">TIME                PID  OP               FD   REQUESTED      RESULT     LATENCY  TARGET</div>
-        <div class="ln" data-pause="700" data-call="1">14:13:20.004541    4242  sendto            5         517         517    0.041 ms  tcp 192.168.1.20:61000 -&gt; 93.184.216.34:443</div>
-        <div class="ln" data-pause="130" data-call="2">14:13:20.104625    4242  recvfrom          5       16384        4096    0.041 ms  tcp 192.168.1.20:61000 -&gt; 93.184.216.34:443</div>
-        <div class="ln" data-pause="130" data-call="3">14:13:20.104708    4242  recvfrom          5       16384      EAGAIN    0.041 ms  tcp 192.168.1.20:61000 -&gt; 93.184.216.34:443</div>
-        <div class="ln" data-pause="130" data-call="4">14:13:20.104791    4242  write             4        4096        4096    0.041 ms  /Users/me/page.html</div>
-        <div class="ln" data-pause="520" data-call="5">14:13:20.104875    4242  write             1          20          20    0.041 ms  /dev/ttys004</div>
+        <div class="ln dm cols" data-pause="260"><span class="at">TIME             </span><span class="pid">   PID  </span><span class="op">OP             </span><span class="fd">  FD</span><span class="req">   REQUESTED</span><span class="res">      RESULT</span><span class="lat">     LATENCY  </span><span class="to">TARGET</span></div>
+        <div class="ln cols" data-pause="700" data-call="1"><span class="at">14:13:20.004541  </span><span class="pid">  4242  </span><span class="op">sendto         </span><span class="fd">   5</span><span class="req">         517</span><span class="res">         517</span><span class="lat">    0.041 ms  </span><span class="to">tcp 192.168.1.20:61000 -&gt; 93.184.216.34:443</span></div>
+        <div class="ln cols" data-pause="130" data-call="2"><span class="at">14:13:20.104625  </span><span class="pid">  4242  </span><span class="op">recvfrom       </span><span class="fd">   5</span><span class="req">       16384</span><span class="res">        4096</span><span class="lat">    0.041 ms  </span><span class="to">tcp 192.168.1.20:61000 -&gt; 93.184.216.34:443</span></div>
+        <div class="ln cols" data-pause="130" data-call="3"><span class="at">14:13:20.104708  </span><span class="pid">  4242  </span><span class="op">recvfrom       </span><span class="fd">   5</span><span class="req">       16384</span><span class="res">      EAGAIN</span><span class="lat">    0.041 ms  </span><span class="to">tcp 192.168.1.20:61000 -&gt; 93.184.216.34:443</span></div>
+        <div class="ln cols" data-pause="130" data-call="4"><span class="at">14:13:20.104791  </span><span class="pid">  4242  </span><span class="op">write          </span><span class="fd">   4</span><span class="req">        4096</span><span class="res">        4096</span><span class="lat">    0.041 ms  </span><span class="to">/Users/me/page.html</span></div>
+        <div class="ln cols" data-pause="520" data-call="5"><span class="at">14:13:20.104875  </span><span class="pid">  4242  </span><span class="op">write          </span><span class="fd">   1</span><span class="req">          20</span><span class="res">          20</span><span class="lat">    0.041 ms  </span><span class="to">/dev/ttys004</span></div>
         <div class="ln dm" data-pause="0">iotap: 4242 (curl) exited</div>
         </div>
       </figure>
