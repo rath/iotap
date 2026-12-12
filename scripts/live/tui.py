@@ -8,7 +8,7 @@ sudo of its own, and takes signals from here.
         rewrites WRITTEN, a long path under the home directory
     tui.py names BIN CURL PEER IP NAME SLOW
         host names: CURL downloads from IP, which the resolver names NAME, and PEER has UDP
-        sockets connected to 1.1.1.1, to 192.0.2.1, which has no name, and to SLOW, whose lookup
+        sockets connected to IP, to 192.0.2.1, which has no name, and to SLOW, whose lookup
         is slow
     tui.py interfaces BIN PID IFACE LOOPBACK FAR
         the interface table: PID uses IFACE through a UDP socket connected to FAR, and the
@@ -346,12 +346,13 @@ def names(binary, curl, peer, ip, name, slow):
     ui.verdict(f" {address_row}" in after and name not in after, "the summary does as the UI did")
 
     ui = Ui("I slow lookups", [binary, "--tui", "--resolve", peer])
+    quick = f"udp {name}:9"
     ui.pump(2.0)
     ui.keys("2", wait=1.0)
     if MACOS:
         ui.keys("v")  # These sockets exercise failed calls, not transferred traffic.
     first = ui.show("Network tab")
-    ui.verdict(has(first, "udp one.one.one.one:9"), "a quick name shows")
+    ui.verdict(has(first, quick), "a quick name shows")
     ui.verdict(has(first, f"udp {slow}:9"), "the slow address shows as itself meanwhile")
     ui.pump(2.0)
     later = ui.show("2 s later")
@@ -373,7 +374,7 @@ def names(binary, curl, peer, ip, name, slow):
         f"quitting took {took:.1f} s, the summary waiting at most 2 s for names",
     )
     ui.verdict(
-        " udp one.one.one.one:9" in after and f" udp {slow}:9" in after,
+        f" {quick}" in after and f" udp {slow}:9" in after,
         "the summary names what it can",
     )
 

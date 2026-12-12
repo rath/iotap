@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -132,9 +133,12 @@ def programs_loaded(run):
     # Like every root step, with a time limit: a run that hangs here can outlast sudo's approval.
     # Through the run, which stops what sudo runs; a timeout of subprocess.run would stop sudo
     # alone, and leave bpftool running as root.
-    rc = run.root(["bpftool", "prog", "show"], stdout="bpftool.txt", timeout=30)
+    command = ["bpftool", "prog", "show"]
+    rc = run.root(command, stdout="bpftool.txt", stderr="bpftool.err", timeout=30)
     if rc is None:
-        raise subprocess.TimeoutExpired(["bpftool", "prog", "show"], 30)
+        raise subprocess.TimeoutExpired(command, 30)
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, command)
     listing = run.read("bpftool.txt")
     pattern = r"^\d+: \S+\s+name (?:sys_enter|sys_exit|process_exit|task_newtask)\s"
     return len(re.findall(pattern, listing, re.MULTILINE))
@@ -153,13 +157,15 @@ def release(run):
         f"{before} before, {during} during",
     )
     killed = [pid for pid in descendants(iotap.pid) if command_name(pid) == "iotap"]
-    run.root(["kill", "-KILL", *killed])
-    run.root_wait(iotap, 10)
+    signalled = bool(killed) and run.root(["kill", "-KILL", *killed]) == 0
+    status = run.root_wait(iotap, 10)
+    # sudo can relay the signal or report its shell exit status.
+    stopped = status in (-signal.SIGKILL, 128 + signal.SIGKILL)
     wait_for(lambda: programs_loaded(run) == before, 5, step=0.25)
     run.expect(
-        bool(killed) and programs_loaded(run) == before,
+        signalled and stopped and programs_loaded(run) == before,
         "and gone after sudo kill -KILL",
-        f"killed {killed}",
+        f"pids {killed}, exit status {status}",
     )
 
     rc = run.iotap("-q", "-d", "1", sleeper.pid)

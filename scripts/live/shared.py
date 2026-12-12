@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 from harness import (
@@ -234,9 +235,9 @@ def host_names(run):
             f"https://{SERVER}/files/100Mb.dat",
         ]
     )
-    peer = run.start(
-        [sys.executable, PROGRAMS, "peers", "1.1.1.1", "192.0.2.1", SLOW], stderr="peers.err"
-    )
+    # Use the address whose reverse lookup just succeeded on this host. A public
+    # resolver's own address need not have a PTR record on the current network.
+    peer = run.start([sys.executable, PROGRAMS, "peers", ip, FAR, SLOW], stderr="peers.err")
     time.sleep(1.5)
 
     rc_plain = run.iotap("-q", "-d", "2", curl.pid, stdout="plain.out", stderr="plain.err")
@@ -297,8 +298,8 @@ def host_names(run):
         "names hold up the summary by at most 2.5 s",
         f"3 s of tracing took {t1 - t0:.2f} s without names, {t2 - t1:.2f} s with them",
     )
-    run.expect(" udp one.one.one.one:9" in named, "1.1.1.1 is named")
-    run.expect(" udp 192.0.2.1:9" in named, "192.0.2.1, which has no name, shows as itself")
+    run.expect(f" udp {name}:9" in named, f"{ip} is named {name} while another lookup waits")
+    run.expect(f" udp {FAR}:9" in named, f"{FAR}, which has no name, shows as itself")
     run.expect(f" udp {SLOW}:9" in named, f"{SLOW}, whose lookup is slow, shows as itself")
 
     tui(run, "names", run.bin, curl.pid, peer.pid, ip, name, SLOW)
@@ -479,28 +480,32 @@ class Clipboard:
     TEXT = frozenset({"«class utf8»", "«class ut16»", "string", "Unicode text"})
 
     def __init__(self):
+        # On an error an empty stdout tells us nothing about what would be overwritten.
         info = subprocess.run(
-            ["osascript", "-e", "clipboard info"], capture_output=True, text=True, check=False
+            ["osascript", "-e", "clipboard info"], capture_output=True, text=True, check=True
         ).stdout
         kinds = {kind.strip() for kind in info.split(",")} - {""}
         self.other = sorted(kind for kind in kinds - self.TEXT if not kind.isdigit())
-        self.saved = None if self.other else self.text()
-
-    @staticmethod
-    def text():
-        return subprocess.run(["pbpaste"], capture_output=True, check=False).stdout
+        self.saved = None
+        if not self.other:
+            self.saved = subprocess.run(["pbpaste"], capture_output=True, check=True).stdout
 
     def restore(self):
-        subprocess.run(["pbcopy"], input=self.saved, check=False)
-        return self.text() == self.saved
+        subprocess.run(["pbcopy"], input=self.saved, check=True)
+        return Clipboard().saved == self.saved
 
 
 def terminal_ui(run):
     """Keys, signals, details and copying in the terminal UI."""
     yes = run.start(["yes"])
-    cache = os.path.join(
-        os.path.expanduser("~"), "Library/Caches" if MACOS else ".cache", "iotap-live"
-    )
+    parent = os.path.join(os.path.expanduser("~"), "Library/Caches" if MACOS else ".cache")
+    os.makedirs(parent, exist_ok=True)
+    # Only the directory this run created is safe to write to and remove.
+    with tempfile.TemporaryDirectory(prefix="iotap-live-", dir=parent) as cache:
+        check_keys(run, yes, cache)
+
+
+def check_keys(run, yes, cache):
     written = os.path.join(
         cache,
         "a very long directory name",
@@ -510,32 +515,45 @@ def terminal_ui(run):
         "data_1.bin",
     )
     writer = run.start([sys.executable, PROGRAMS, "home-writer", written])
-    clipboard = Clipboard() if MACOS else None
-    # On Linux, y only asks the terminal to copy, and the terminal is tui.py.
-    copy = LINUX or clipboard.saved is not None
     try:
         if not run.expect(
             wait_for(lambda: os.path.exists(written), 5),
             "the program writing under the home directory runs",
         ):
             return
-        if not tui(run, "keys", run.bin, yes.pid, writer.pid, written, "1" if copy else "0"):
-            return
-        if MACOS and copy:
-            # What else it holds is the user's, and stays out of the log.
-            pasted = Clipboard.text().decode(errors="replace")
-            run.expect(
-                pasted == written,
-                "the pasteboard holds the path iotap copied as root",
-                "" if pasted == written else f"it holds {len(pasted)} other characters",
-            )
-        elif MACOS:
-            run.skip("copying", f"the clipboard holds more than text: {', '.join(clipboard.other)}")
+        check_copy(run, yes.pid, writer.pid, written)
     finally:
-        if MACOS and copy:
-            run.expect(clipboard.restore(), "the clipboard holds again what it held before")
         run.stop(writer)
-        shutil.rmtree(cache, ignore_errors=True)
+
+
+def check_copy(run, pid, writer, written):
+    """Run the keys scenario, copying only when the clipboard can be restored."""
+    args = (run, "keys", run.bin, pid, writer, written)
+    if LINUX:
+        # y only asks the terminal to copy, and the terminal is tui.py.
+        tui(*args, "1")
+        return
+    try:
+        clipboard = Clipboard()
+    except (OSError, subprocess.CalledProcessError):
+        run.skip("copying", "cannot save the current clipboard")
+        tui(*args, "0")
+        return
+    if clipboard.saved is None:
+        if tui(*args, "0"):
+            run.skip("copying", f"the clipboard holds more than text: {', '.join(clipboard.other)}")
+        return
+    ran = False
+    try:
+        ran = tui(*args, "1")
+    finally:
+        # Even on interruption, restore only our own copy. Leave any newer data alone.
+        copied = Clipboard().saved == os.fsencode(written)
+        restored = copied and clipboard.restore()
+        if ran:
+            run.expect(copied, "the pasteboard holds the path iotap copied as root")
+        if copied:
+            run.expect(restored, "the clipboard holds again what it held before")
 
 
 def children(run):
