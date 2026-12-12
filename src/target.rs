@@ -97,6 +97,10 @@ fn file_name(path: &str) -> &str {
 
 #[derive(Debug, thiserror::Error)]
 pub enum TargetError {
+    #[error("at least one process ID or name is required")]
+    NoTargets,
+    #[error("iotap cannot trace its own pid {0}")]
+    OwnPid(i32),
     #[error("no process with pid {0}")]
     NoPid(i32),
     #[error("no process named '{name}'{hint}")]
@@ -114,10 +118,14 @@ pub struct Resolved {
 
 /// Resolves every spec, excluding `own_pid`. Each name must match at least one process.
 pub fn resolve(specs: &[Spec], own_pid: i32) -> Result<Resolved, TargetError> {
+    if specs.is_empty() {
+        return Err(TargetError::NoTargets);
+    }
     let mut tracked: Vec<Tracked> = Vec::new();
     let mut everyone: Option<Vec<Tracked>> = None;
     for spec in specs {
         let found = match spec {
+            Spec::Pid(pid) if *pid == own_pid => return Err(TargetError::OwnPid(*pid)),
             Spec::Pid(pid) => vec![Tracked::probe(*pid).ok_or(TargetError::NoPid(*pid))?],
             Spec::Name(name) => {
                 let all = everyone.get_or_insert_with(|| all_processes(own_pid));
@@ -368,6 +376,16 @@ mod tests {
             !below.contains(&me) && !below.contains(&sleeper.pid()),
             "{below:?}"
         );
+    }
+
+    #[test]
+    fn rejects_empty_targets_and_iotap_itself_even_by_pid() {
+        let me = i32::try_from(std::process::id()).unwrap();
+        assert!(matches!(resolve(&[], me), Err(TargetError::NoTargets)));
+        assert!(matches!(
+            resolve(&[Spec::Pid(me)], me),
+            Err(TargetError::OwnPid(pid)) if pid == me
+        ));
     }
 
     #[test]

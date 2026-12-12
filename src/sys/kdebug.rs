@@ -90,6 +90,8 @@ pub enum KdebugError {
     Busy,
     #[error("no process with pid {0}")]
     NoSuchProcess(i32),
+    #[error("refusing to trace without a process filter")]
+    NoTargets,
     #[error("a kdebug session is already active in this process")]
     AlreadyActive,
     #[error("the kernel trace facility was released")]
@@ -167,6 +169,11 @@ impl Flags {
         }
         let mut spawned = Vec::new();
         for (parent, child, until) in std::mem::take(&mut self.waiting) {
+            // The reader can also have picked up this child by name or ancestry
+            // between the first attempt and this retry.
+            if self.flagged.contains(&child) {
+                continue;
+            }
             let traced = flag(child);
             if traced {
                 self.flagged.insert(child);
@@ -257,10 +264,10 @@ fn flag_all(pids: &[i32], mut add: impl FnMut(i32) -> Result<(), KdebugError>) -
             Err(err) => return Err(err),
         }
     }
-    match gone {
-        Some(pid) if flagged == 0 => Err(KdebugError::NoSuchProcess(pid)),
-        _ => Ok(()),
+    if flagged == 0 {
+        return Err(gone.map_or(KdebugError::NoTargets, KdebugError::NoSuchProcess));
     }
+    Ok(())
 }
 
 impl Tracer for Kdebug {
@@ -317,7 +324,12 @@ impl Tracer for Kdebug {
     /// Forgets `pid`; the kernel dropped its flag with the process.
     fn remove_pid(&mut self, pid: i32) -> Result<(), KdebugError> {
         self.flags.flagged.remove(&pid);
+        self.flags.again.retain(|&(execed, _)| execed != pid);
         Ok(())
+    }
+
+    fn has_pending_children(&self) -> bool {
+        !self.flags.waiting.is_empty()
     }
 }
 
@@ -501,6 +513,11 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_pid_list_cannot_start_an_unfiltered_trace() {
+        assert!(flag_all(&[], |_| Ok(())).is_err());
+    }
+
+    #[test]
     fn a_process_that_ended_before_it_was_flagged_is_left_out() {
         let ended = |pid: i32| {
             if pid == 2 {
@@ -606,6 +623,13 @@ mod tests {
         flags.flagged.extend([PARENT, 501]);
         let spawned = flags.take_up(&records, Instant::now(), |_| true);
         assert!(spawned.is_empty(), "{spawned:?}");
+
+        let mut flags = Flags::new(true);
+        let start = Instant::now();
+        assert!(flags.take_up(&records, start, |_| false).is_empty());
+        flags.flagged.insert(501);
+        let spawned = flags.take_up(&[], after(start, 10), |_| panic!("flagged twice"));
+        assert!(spawned.is_empty() && flags.waiting.is_empty());
     }
 
     #[test]

@@ -71,6 +71,11 @@ pub trait Tracer {
         Ok(())
     }
 
+    /// A child seen in the trace is still waiting for the kernel to make it visible.
+    fn has_pending_children(&self) -> bool {
+        false
+    }
+
     /// Takes what the facility still holds once tracing stops. Called once, after the last read.
     fn finish(&mut self) -> Result<Option<Records>, Self::Error> {
         Ok(None)
@@ -133,7 +138,9 @@ pub fn run<T: Tracer>(
                         return Ok(());
                     }
                 }
-                if watch.is_empty() {
+                // The last read can itself reveal a child. On macOS its pid may
+                // become visible only after both of these reads.
+                if watch.is_empty() && !tracer.has_pending_children() {
                     break;
                 }
             }
@@ -477,6 +484,10 @@ mod tests {
         fn remove_pid(&mut self, pid: i32) -> io::Result<()> {
             self.removed.push(pid);
             Ok(())
+        }
+
+        fn has_pending_children(&self) -> bool {
+            self.reads.iter().any(|read| !read.spawned.is_empty())
         }
 
         fn finish(&mut self) -> io::Result<Option<Records>> {
@@ -877,6 +888,33 @@ mod tests {
             )),
             "{inputs:?}"
         );
+    }
+
+    #[test]
+    fn the_last_drain_waits_for_the_outcome_of_pending_children() {
+        let stop = AtomicBool::new(false);
+        let child = Spawn {
+            parent: Some(i32::MAX),
+            child: 501,
+            traced: false,
+            in_trace: false,
+        };
+        // The first poll and both final reads go by before kdebug can report the child.
+        let reads = [complete(1), complete(2), complete(3), spawning([child])];
+        let mut tracer = Scripted::new(reads, Some(&stop));
+        let (tx, rx) = mpsc::sync_channel(64);
+        let config = ReaderConfig {
+            children: true,
+            ..config(Duration::ZERO)
+        };
+        run(&mut tracer, vec![gone()], &config, &tx, &stop).unwrap();
+        let got = sent(&rx);
+        assert!(got.contains(&Input::Untraced {
+            pid: child.child,
+            parent: child.parent,
+            reason: UntracedReason::Ended,
+        }));
+        assert!(matches!(got.last(), Some(Input::Stopped { .. })));
     }
 
     #[test]

@@ -217,6 +217,8 @@ struct ProcessState {
 enum Held {
     Event {
         event: IoEvent,
+        /// The process may change namespace or its pid may be reused before emission.
+        netns: Option<u64>,
         /// The unconfirmed answer of the system the target came from.
         answer: Option<u64>,
     },
@@ -420,6 +422,7 @@ impl Session {
                 }
             }
             Input::Attached { process, parent } => {
+                self.finish_previous_pid(process.pid, sink)?;
                 let alive = self.fds.attach(process.pid, src);
                 self.processes.insert(
                     process.pid,
@@ -535,6 +538,7 @@ impl Session {
     /// Traces `child`, which `parent` has just started. Until it calls exec, the child runs its
     /// parent's program, with a copy of its parent's descriptors.
     fn forked(&mut self, parent: i32, child: i32, sink: &mut dyn Sink) -> io::Result<()> {
+        self.finish_previous_pid(child, sink)?;
         let name = self
             .processes
             .get(&parent)
@@ -614,7 +618,7 @@ impl Session {
                 })
                 .collect();
             for held in &mut self.held {
-                if let Held::Event { event, answer } = held
+                if let Held::Event { event, answer, .. } = held
                     && let Some(settled) = answer.and_then(|id| outcome.get(&id))
                 {
                     if let Some((target, provenance)) = settled {
@@ -634,9 +638,9 @@ impl Session {
     }
 
     fn emit(&mut self, item: Held, sink: &mut dyn Sink) -> io::Result<()> {
-        let mut event = match item {
+        let (mut event, netns) = match item {
             Held::Notice(notice) => return sink.notice(&notice),
-            Held::Event { event, .. } => event,
+            Held::Event { event, netns, .. } => (event, netns),
         };
         // Only sockets take these calls, so an unidentified descriptor is at least a socket.
         if *event.target == Target::Unknown
@@ -648,7 +652,7 @@ impl Session {
         if !self.filter.accepts(event.target.category()) {
             return Ok(());
         }
-        event.interface = self.interfaces.via(&event.target, self.fds.netns(event.pid));
+        event.interface = self.interfaces.via(&event.target, netns);
         if !self.filter.accepts_interface(&event.interface) {
             if event.interface == Via::Unknown {
                 self.unknown_interface_calls += 1;
@@ -669,8 +673,8 @@ impl Session {
             self.fds.apply(done, src);
             return Ok(());
         };
-        let (event, answer) = self.io_event(done, op, fd_arg, len_arg, src);
-        self.hold(Held::Event { event, answer }, sink)
+        let item = self.io_event(done, op, fd_arg, len_arg, src);
+        self.hold(item, sink)
     }
 
     fn io_event(
@@ -680,7 +684,7 @@ impl Session {
         fd_arg: usize,
         len_arg: Option<usize>,
         src: &mut dyn ProcSource,
-    ) -> (IoEvent, Option<u64>) {
+    ) -> Held {
         let fd = done.arg_i32(fd_arg);
         let Found {
             target,
@@ -696,10 +700,9 @@ impl Session {
         };
         // The interface is told as the event is emitted, from its settled target; here the
         // interfaces are listed again if the target's local address is new to them.
+        let netns = self.fds.netns(done.pid);
         if let Target::Socket(endpoint) = &*target
-            && self
-                .interfaces
-                .wants_listing(endpoint, self.fds.netns(done.pid), done.end_ts)
+            && self.interfaces.wants_listing(endpoint, netns, done.end_ts)
         {
             self.interfaces.update(src.interfaces(), done.end_ts);
         }
@@ -723,7 +726,20 @@ impl Session {
             provenance,
             interface: Via::NoInterface,
         };
-        (event, answer)
+        Held::Event { event, answer, netns }
+    }
+
+    /// The reader can discover a replacement in the very poll that reported an exit.
+    /// Settle that exit against its old owner before installing the replacement.
+    fn finish_previous_pid(&mut self, pid: i32, sink: &mut dyn Sink) -> io::Result<()> {
+        if !self.exits.is_empty() && self.processes.contains_key(&pid) {
+            let before = self.exits.len();
+            self.exits.retain(|&(_, exiting)| exiting != pid);
+            if self.exits.len() != before {
+                self.exited(pid, sink)?;
+            }
+        }
+        Ok(())
     }
 
     /// Applies the exits the reader saw by trace time `ticks`, which the trace has reached.
@@ -1700,6 +1716,87 @@ mod tests {
             .unwrap();
         assert!(sink.events.is_empty());
         assert_eq!(session.stats().totals().events, 0);
+    }
+
+    #[test]
+    fn a_pending_exit_cannot_detach_a_later_process_with_the_same_pid() {
+        let mut src = procs();
+        let mut session = Session::new(info(), Filter::ALL, &mut src);
+        let mut sink = Collect::default();
+        let replacement = Process {
+            pid: PID,
+            name: "replacement".into(),
+        };
+        for input in [
+            Input::Exited {
+                pid: PID,
+                ticks: 2_500,
+            },
+            Input::Attached {
+                process: replacement.clone(),
+                parent: None,
+            },
+            Input::Watermark { ticks: 3_000 },
+        ] {
+            session.handle(&input, &mut src, &mut sink).unwrap();
+        }
+        assert!(!session.all_exited());
+        assert_eq!(
+            sink.notices,
+            [
+                Notice::Exited(info().processes[0].clone()),
+                Notice::Attached {
+                    process: replacement,
+                    parent: None
+                },
+            ]
+        );
+        let write = Synth::new(3_100, 10).io(7, PID, 4, 1, 5, 5);
+        session
+            .handle(&Input::Records(Records::Kdebug(write)), &mut src, &mut sink)
+            .unwrap();
+        assert_eq!(sink.events[0].provenance, Provenance::Snapshot);
+    }
+
+    #[test]
+    fn a_queued_socket_event_uses_the_namespace_of_its_own_process() {
+        let mut src = procs();
+        src.interfaces = vec![listing(&[])];
+        src.answered_at = 5_000;
+        src.targets
+            .insert((PID, 8), Target::File { path: "/late".into() });
+        let snapshot = src.snapshots.get_mut(&PID).unwrap();
+        snapshot.netns = Some(8);
+        snapshot.fds.push((
+            4,
+            Target::Socket(Endpoint {
+                local: Some("10.0.0.2:5000".parse().unwrap()),
+                remote: Some("192.0.2.1:443".parse().unwrap()),
+                ..Endpoint::unresolved(Proto::Tcp)
+            }),
+        ));
+        let mut session = Session::new(info(), Filter::ALL, &mut src);
+        let mut sink = Collect::default();
+        let mut synth = Synth::new(2_000, 10);
+        let mut records = synth.io(7, PID, 4, 8, 5, 5);
+        records.extend(synth.io(7, PID, 133, 4, 5, 5));
+        session
+            .handle(&Input::Records(Records::Kdebug(records)), &mut src, &mut sink)
+            .unwrap();
+        assert!(sink.events.is_empty());
+        src.snapshots.get_mut(&PID).unwrap().netns = Some(7);
+        session
+            .handle(
+                &Input::Exec {
+                    pid: PID,
+                    path: "/bin/other".into(),
+                },
+                &mut src,
+                &mut sink,
+            )
+            .unwrap();
+        session.finish(&mut sink).unwrap();
+        assert_eq!(sink.events[1].interface, Via::Unknown);
     }
 
     #[test]

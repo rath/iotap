@@ -203,7 +203,7 @@ fn trace_live(cli: &Cli) -> Result<ExitCode> {
         .network
         .then(|| sys::network_stats::Collector::start(&targets.tracked, anchor, timebase));
     let pids: Vec<i32> = targets.tracked.iter().map(|t| t.pid).collect();
-    let mut facility = Facility::start(cli.buffer, &pids, cli.children)?;
+    let facility = Facility::start(cli.buffer, &pids, cli.children)?;
     let info = SessionInfo {
         timebase,
         anchor,
@@ -237,43 +237,22 @@ fn trace_live(cli: &Cli) -> Result<ExitCode> {
         Output::Printer(_) => warn_of_interfaces(cli, &session, None),
     }
 
-    let (tx, rx) = mpsc::sync_channel(QUEUED_INPUTS);
-    let (facility_ref, stop_ref, config_ref) = (&mut facility, &*stop, &config);
-    let (consumed, read) = thread::scope(|scope| {
-        // Own the receiver inside the scope: unwinding must disconnect a blocked sender
-        // before thread::scope waits for the reader to finish.
-        let rx = rx;
-        let reader = thread::Builder::new()
-            .name("kernel-reader".into())
-            .spawn_scoped(scope, move || {
-                reader::run(facility_ref, targets.tracked, config_ref, &tx, stop_ref)
-            })
-            .context("cannot start the kernel reader")?;
-        let _stops_reader = StopOnDrop(stop_ref);
-        let consumed = {
-            let mut input = LiveInput {
-                rx: &rx,
-                src: &mut src,
-                stop: stop_ref,
-                deadline,
-                expired: false,
-                reported: false,
-                #[cfg(target_os = "macos")]
-                network,
-            };
-            match &mut output {
-                Output::Printer(printer) => consume(&mut input, &mut session, printer.sink()),
-                Output::Tui(app) => watch_live(&mut input, &mut session, &interrupted, app),
-            }
+    let (consumed, read) = with_reader(facility, targets.tracked, &config, &stop, |rx| {
+        let mut input = LiveInput {
+            rx,
+            src: &mut src,
+            stop: &stop,
+            deadline,
+            expired: false,
+            reported: false,
+            #[cfg(target_os = "macos")]
+            network,
         };
-        stop_ref.store(true, Ordering::SeqCst);
-        // An output error can leave the queue full. Release the reader before joining it.
-        drop(rx);
-        let read = reader.join().map_err(|_| anyhow!("the kernel reader panicked"))?;
-        anyhow::Ok((consumed, read))
+        match &mut output {
+            Output::Printer(printer) => consume(&mut input, &mut session, printer.sink()),
+            Output::Tui(app) => watch_live(&mut input, &mut session, &interrupted, app),
+        }
     })?;
-    // Give the trace facility back before anything else can fail.
-    drop(facility);
     wait_for_emergency_exit();
 
     let saved = src.finish();
@@ -285,16 +264,45 @@ fn trace_live(cli: &Cli) -> Result<ExitCode> {
             TUI_FAILED,
         ),
     };
-    if !finish_output(consumed, failed)?
-        || !finish_output(printer.summary(&session.summary(), cli, hosts), WRITE_FAILED)?
-    {
-        return Ok(ExitCode::SUCCESS);
+    if finish_output(consumed, failed)? {
+        finish_output(printer.summary(&session.summary(), cli, hosts), WRITE_FAILED)?;
     }
+    // A closed output pipe is harmless, but cannot excuse a failed trace or recording.
     read?;
     if let Some(path) = &cli.record {
         saved.with_context(|| format!("the recording {} is incomplete", path.display()))?;
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The consumer can stay open after tracing ends, as the terminal UI does.
+fn with_reader<T: reader::Tracer + Send, R>(
+    facility: T,
+    tracked: Vec<Tracked>,
+    config: &ReaderConfig,
+    stop: &AtomicBool,
+    consume: impl FnOnce(&Receiver<Input>) -> R,
+) -> Result<(R, Result<(), T::Error>)> {
+    thread::scope(|scope| {
+        // Own the receiver inside the scope: unwinding must disconnect a blocked sender
+        // before thread::scope waits for the reader to finish.
+        let (tx, rx) = mpsc::sync_channel(QUEUED_INPUTS);
+        let reader = thread::Builder::new()
+            .name("kernel-reader".into())
+            .spawn_scoped(scope, move || {
+                // Release the facility before disconnecting the sender, including on errors.
+                let mut facility = facility;
+                reader::run(&mut facility, tracked, config, &tx, stop)
+            })
+            .context("cannot start the kernel reader")?;
+        let stops_reader = StopOnDrop(stop);
+        let consumed = consume(&rx);
+        drop(stops_reader);
+        // An output error can leave the queue full. Release the reader before joining it.
+        drop(rx);
+        let read = reader.join().map_err(|_| anyhow!("the kernel reader panicked"))?;
+        Ok((consumed, read))
+    })
 }
 
 /// Live input: what the reader thread sends, saved as it arrives when recording.
@@ -712,12 +720,15 @@ const UI_GRACE: Duration = Duration::from_secs(2);
 /// still there [`UI_GRACE`] later: a terminal that has hung up leaves the UI stuck in reading
 /// its events, and it never gets to see the flag.
 ///
-/// Every signal that ends a process by default, and that someone can send it, asks for the stop
-/// rather than ends iotap: dying of one would skip the release of the trace facility.
+/// Handle resource-limit signals too: a recording reaching the file size limit must not
+/// terminate iotap before it releases the trace facility and restores the terminal.
 fn watch_signals(stop: &Arc<AtomicBool>) -> Result<Arc<AtomicBool>> {
-    use signal_hook::consts::{SIGALRM, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
-    let mut signals =
-        signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM])?;
+    use signal_hook::consts::{
+        SIGALRM, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2, SIGXCPU, SIGXFSZ,
+    };
+    let mut signals = signal_hook::iterator::Signals::new([
+        SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM, SIGXCPU, SIGXFSZ,
+    ])?;
     let interrupted = Arc::new(AtomicBool::new(false));
     let (stop, flag) = (Arc::clone(stop), Arc::clone(&interrupted));
     thread::Builder::new().name("signals".into()).spawn(move || {
@@ -911,6 +922,62 @@ mod tests {
     }
 
     #[test]
+    fn the_reader_releases_the_facility_while_the_ui_is_still_open() {
+        struct FacilityGuard<'a> {
+            released: &'a AtomicBool,
+            fail: bool,
+        }
+        impl Drop for FacilityGuard<'_> {
+            fn drop(&mut self) {
+                self.released.store(true, Ordering::SeqCst);
+            }
+        }
+        impl reader::Tracer for FacilityGuard<'_> {
+            type Error = io::Error;
+
+            fn wait(&mut self, _: Duration) -> io::Result<()> {
+                unreachable!()
+            }
+            fn add_pid(&mut self, _: i32) -> io::Result<()> {
+                unreachable!()
+            }
+            fn read(&mut self) -> io::Result<reader::Read> {
+                if self.fail {
+                    Err(io::Error::other("read failed"))
+                } else {
+                    Ok(reader::Read::default())
+                }
+            }
+        }
+        let config = ReaderConfig {
+            follow: Vec::new(),
+            checked: Vec::new(),
+            children: false,
+            wait: Duration::ZERO,
+            poll: Duration::ZERO,
+            own_pid: 1,
+        };
+        for fail in [false, true] {
+            let released = AtomicBool::new(false);
+            let facility = FacilityGuard {
+                released: &released,
+                fail,
+            };
+            let stop = AtomicBool::new(true);
+            let ((), read) = with_reader(facility, Vec::new(), &config, &stop, |rx| {
+                let next = || rx.recv_timeout(Duration::from_secs(5));
+                if !fail {
+                    assert!(matches!(next(), Ok(Input::Stopped { .. })));
+                }
+                assert_eq!(next(), Err(RecvTimeoutError::Disconnected));
+                assert!(released.load(Ordering::SeqCst));
+            })
+            .unwrap();
+            assert_eq!(read.is_err(), fail);
+        }
+    }
+
+    #[test]
     fn a_panic_in_the_consumer_stops_the_reader() {
         let stop = AtomicBool::new(false);
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -944,6 +1011,33 @@ mod tests {
         }));
         assert!(unwound.is_err());
         assert!(finished.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
+
+    #[test]
+    fn resource_limits_request_a_clean_stop() {
+        const CHILD: &str = "IOTAP_TEST_LIMIT_SIGNAL";
+        if let Ok(signal) = std::env::var(CHILD) {
+            let stop = Arc::new(AtomicBool::new(false));
+            let interrupted = watch_signals(&stop).unwrap();
+            signal_hook::low_level::raise(signal.parse().unwrap()).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            while !stop.load(Ordering::SeqCst) {
+                assert!(Instant::now() < until, "the signal did not stop tracing");
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(interrupted.load(Ordering::SeqCst));
+            return;
+        }
+        // Each child has its own signal handlers and receives just the first signal.
+        for signal in [libc::SIGXCPU, libc::SIGXFSZ] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::tests::resource_limits_request_a_clean_stop"])
+                .env(CHILD, signal.to_string())
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "signal {signal}: {status}");
+        }
     }
 
     #[test]
