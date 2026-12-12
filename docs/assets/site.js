@@ -115,11 +115,18 @@
 
   // Copy buttons copy the commands of the block, without its comments, which a shell may not take.
   // What they say once they have is written on the page, in its language.
+  const status = document.getElementById("status");
+  let statusTimer;
   for (const button of document.querySelectorAll("[data-copy]")) {
     const label = button.textContent;
-    const status = document.getElementById("status");
+    let labelTimer;
     button.addEventListener("click", async () => {
-      const block = document.getElementById(button.dataset.copy).cloneNode(true);
+      clearTimeout(labelTimer);
+      clearTimeout(statusTimer);
+      button.textContent = label;
+      if (status) status.textContent = "";
+      const command = document.getElementById(button.dataset.copy);
+      const block = command.cloneNode(true);
       block.querySelectorAll(".c").forEach((comment) => comment.remove());
       const text = block.textContent
         .split("\n")
@@ -131,15 +138,27 @@
       } catch {
         const area = Object.assign(document.createElement("textarea"), { value: text });
         document.body.append(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
+        let copied = false;
+        try {
+          area.select();
+          copied = document.execCommand("copy");
+        } catch {
+          // Some browsers throw when clipboard access is denied.
+        } finally {
+          area.remove();
+          button.focus({ preventScroll: true });
+        }
+        if (!copied) {
+          document.getSelection()?.selectAllChildren(command);
+          return;
+        }
       }
       button.textContent = button.dataset.copied || "Copied";
-      if (status) status.textContent = status.dataset.copied || "Copied to the clipboard";
-      await sleep(1800);
-      button.textContent = label;
-      if (status) status.textContent = "";
+      labelTimer = setTimeout(() => { button.textContent = label; }, 1800);
+      if (status) {
+        status.textContent = status.dataset.copied || "Copied to the clipboard";
+        statusTimer = setTimeout(() => { status.textContent = ""; }, 1800);
+      }
     });
   }
 
