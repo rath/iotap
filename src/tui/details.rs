@@ -461,13 +461,19 @@ mod tests {
         let mut owners = HashMap::new();
         let now = modified + two_hours + Duration::from_secs(30);
         let described = describe_file(&path, now, &mut owners);
-        let me = user::by_uid(fs::metadata(&path).unwrap().uid()).unwrap().name;
+        let uid = fs::metadata(&path).unwrap().uid();
+        let name = user::by_uid(uid).map(|account| account.name);
+        let owner = name.clone().unwrap_or_else(|| uid.to_string());
         assert!(
             described.starts_with("regular file, 2.0 KiB, modified 2h ago, -rw")
-                && described.ends_with(&format!(" {me}")),
+                && described.ends_with(&format!(" {owner}")),
             "{described}"
         );
-        assert_eq!(owners.len(), 1, "owner names are cached");
+        assert_eq!(owners.get(&uid), Some(&name), "owner lookups are cached");
+
+        // Exercise the missing-account fallback even on hosts that know this uid.
+        owners.insert(uid, None);
+        assert!(describe_file(&path, now, &mut owners).ends_with(&format!(" {uid}")));
 
         let link = dir.join("link");
         std::os::unix::fs::symlink(&path, &link).unwrap();

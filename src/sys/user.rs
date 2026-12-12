@@ -87,14 +87,18 @@ mod tests {
     fn looks_up_accounts() {
         let root = by_uid(0).unwrap();
         assert_eq!((root.name.as_str(), root.gid), ("root", 0));
+        assert!(root.home.is_absolute());
+        // A container may run under a numeric uid with no account. HOME can also
+        // be overridden independently of the home directory in the account.
         // SAFETY: `getuid` has no preconditions and cannot fail.
-        let me = by_uid(unsafe { libc::getuid() }).unwrap();
-        assert!(!me.name.is_empty());
-        if let Ok(home) = std::env::var("HOME") {
-            assert_eq!(me.home, PathBuf::from(home));
+        let uid = unsafe { libc::getuid() };
+        let me = by_uid(uid);
+        if let Some(account) = &me {
+            assert_eq!(account.uid, uid);
+            assert!(!account.name.is_empty());
         }
         if !crate::sys::is_root() {
-            assert_eq!(invoking(), Some(me));
+            assert_eq!(invoking(), me);
         }
         assert_eq!(by_uid(3_999_999_999), None);
     }
