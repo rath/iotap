@@ -355,7 +355,7 @@ pub struct Replay {
     pub created_by: String,
     pub inputs: Vec<Input>,
     pub answers: Answers,
-    /// The file ended inside a frame, as when iotap was killed while recording.
+    /// The file ended inside a frame or before tracing stopped.
     pub truncated: bool,
 }
 
@@ -408,12 +408,17 @@ pub fn parse(mut input: impl Read) -> Result<Replay, ReplayError> {
     let mut header: Option<Header> = None;
     let mut inputs = Vec::new();
     let mut answers = Answers::default();
-    let mut truncated = false;
+    let truncated;
     let mut index = 0;
     loop {
         let (tag, payload) = match next_frame(&mut input) {
             Ok(Some(frame)) => frame,
-            Ok(None) => break,
+            Ok(None) => {
+                // An interrupted run usually ends at a complete, flushed watermark. Only
+                // the final stop input distinguishes that from an orderly shutdown.
+                truncated = !matches!(inputs.last(), Some(Input::Stopped { .. }));
+                break;
+            }
             Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
                 truncated = true;
                 break;
@@ -421,6 +426,21 @@ pub fn parse(mut input: impl Read) -> Result<Replay, ReplayError> {
             Err(err) => return Err(err.into()),
         };
         let corrupt = |reason: String| ReplayError::Corrupt { index, tag, reason };
+        // A decoder cannot interpret the other system's batches. Silently skipping
+        // them would turn a damaged recording into a plausible, incomplete summary.
+        if matches!(tag, TAG_KDEBUG_RECORDS | TAG_LINUX_RECORDS) {
+            let system = header.as_ref().ok_or(ReplayError::NoHeader)?.info.system;
+            let expected = match system {
+                System::Macos => TAG_KDEBUG_RECORDS,
+                System::LinuxAarch64 | System::LinuxX86_64 => TAG_LINUX_RECORDS,
+            };
+            if tag != expected {
+                return Err(corrupt(format!(
+                    "unexpected record format for {}",
+                    system.os_name()
+                )));
+            }
+        }
         match tag {
             TAG_HEADER => {
                 if header.is_some() {
@@ -830,6 +850,21 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_cut_at_a_flushed_watermark_is_also_truncated() {
+        let (info, _, _) = fixture();
+        let mut recorder = Recorder::new(Vec::new(), &info).unwrap();
+        let mark = Input::Watermark { ticks: 42 };
+        recorder.input(&mark).unwrap();
+        let replay = parse(recorder.out.as_slice()).unwrap();
+        assert_eq!(replay.inputs, [mark]);
+        assert!(replay.truncated);
+
+        recorder.input(&Input::Stopped { ticks: 45 }).unwrap();
+        let bytes = recorder.finish().unwrap();
+        assert!(!parse(bytes.as_slice()).unwrap().truncated);
+    }
+
+    #[test]
     fn truncated_recordings_keep_complete_frames() {
         let (info, _, inputs) = fixture();
         let mut recorder = Recorder::new(Vec::new(), &info).unwrap();
@@ -921,6 +956,23 @@ mod tests {
             let bytes = Recorder::new(Vec::new(), &invalid).unwrap().finish().unwrap();
             let err = parse(bytes.as_slice()).unwrap_err();
             assert!(err.to_string().contains("must be nonzero"), "{err}");
+        }
+    }
+
+    #[test]
+    fn record_batches_must_match_the_declared_system() {
+        let (mut info, _, _) = fixture();
+        for (system, tag) in [
+            (System::Macos, TAG_LINUX_RECORDS),
+            (System::LinuxAarch64, TAG_KDEBUG_RECORDS),
+            (System::LinuxX86_64, TAG_KDEBUG_RECORDS),
+        ] {
+            info.system = system;
+            let mut recorder = Recorder::new(Vec::new(), &info).unwrap();
+            recorder.frame(tag, &[]).unwrap();
+            let err = parse(recorder.out.as_slice()).unwrap_err();
+            assert!(matches!(err, ReplayError::Corrupt { index: 1, .. }));
+            assert!(err.to_string().contains(system.os_name()), "{err}");
         }
     }
 

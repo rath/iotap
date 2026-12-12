@@ -127,7 +127,14 @@ fn address(bytes: &[u8; 28]) -> Option<SocketAddr> {
         }
         _ => return None,
     };
-    (port != 0 || !ip.is_unspecified()).then(|| SocketAddr::new(ip, port))
+    if port == 0 && ip.is_unspecified() {
+        return None;
+    }
+    let mut addr = SocketAddr::new(ip, port);
+    if let SocketAddr::V6(v6) = &mut addr {
+        v6.set_scope_id(u32::from_ne_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]));
+    }
+    Some(addr)
 }
 
 #[derive(Debug)]
@@ -256,6 +263,15 @@ mod tests {
             unsafe { iotap_network_process(std::process::id().cast_signed()) },
             0
         );
+    }
+
+    #[test]
+    fn ipv6_endpoints_keep_their_interface_scope() {
+        let mut bytes = [0; 28];
+        bytes[..4].copy_from_slice(&[28, libc::AF_INET6 as u8, 0, 53]);
+        bytes[8..24].copy_from_slice(&"fe80::1".parse::<Ipv6Addr>().unwrap().octets());
+        bytes[24..].copy_from_slice(&7u32.to_ne_bytes());
+        assert_eq!(address(&bytes), Some("[fe80::1%7]:53".parse().unwrap()));
     }
 
     #[test]

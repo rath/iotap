@@ -17,6 +17,10 @@ use super::{Decode, Step, System, Traced};
 pub const HEADER: usize = 96;
 /// Most bytes the program reads from a caller's memory: a path of `PATH_MAX` bytes.
 pub const MEMORY_MAX: usize = 4096;
+/// The program strips the path's terminating NUL before writing the record.
+const PATH_BYTES: usize = MEMORY_MAX - 1;
+/// Size of the program's `sockaddr_storage` capture.
+const SOCKADDR_MAX: usize = 128;
 
 // Kinds of records. The program writes calls, exits and forks; the reader adds the rest.
 const KIND_CALL: u16 = 1;
@@ -108,8 +112,8 @@ impl Memory {
     fn parse(kind: u8, bytes: &[u8]) -> Option<Self> {
         Some(match kind {
             MEMORY_NOTHING if bytes.is_empty() => Self::Nothing,
-            MEMORY_PATH => Self::Path(bytes.to_vec()),
-            MEMORY_SOCKADDR => Self::Sockaddr(bytes.to_vec()),
+            MEMORY_PATH if bytes.len() <= PATH_BYTES => Self::Path(bytes.to_vec()),
+            MEMORY_SOCKADDR if bytes.len() <= SOCKADDR_MAX => Self::Sockaddr(bytes.to_vec()),
             MEMORY_FDS if bytes.len() == 8 => Self::Fds([
                 i32::from_le_bytes(word(bytes, 0)),
                 i32::from_le_bytes(word(bytes, 4)),
@@ -120,14 +124,12 @@ impl Memory {
 
     /// Its kind and bytes as the program writes them, at most [`MEMORY_MAX`] of them.
     fn bytes(&self) -> (u8, Vec<u8>) {
-        let (kind, mut bytes) = match self {
+        match self {
             Self::Nothing => (MEMORY_NOTHING, Vec::new()),
-            Self::Path(path) => (MEMORY_PATH, path.clone()),
-            Self::Sockaddr(addr) => (MEMORY_SOCKADDR, addr.clone()),
+            Self::Path(path) => (MEMORY_PATH, path[..path.len().min(PATH_BYTES)].to_vec()),
+            Self::Sockaddr(addr) => (MEMORY_SOCKADDR, addr[..addr.len().min(SOCKADDR_MAX)].to_vec()),
             Self::Fds(fds) => (MEMORY_FDS, fds.iter().flat_map(|fd| fd.to_le_bytes()).collect()),
-        };
-        bytes.truncate(MEMORY_MAX);
-        (kind, bytes)
+        }
     }
 }
 
@@ -378,7 +380,14 @@ fn inet_address(memory: &Memory) -> Option<SocketAddr> {
         AF_INET6 if addr.len() >= 24 => Ipv6Addr::from(word::<16>(addr, 8)).to_canonical(),
         _ => return None,
     };
-    Some(SocketAddr::new(ip, u16::from_be_bytes(word(addr, 2))))
+    let mut remote = SocketAddr::new(ip, u16::from_be_bytes(word(addr, 2)));
+    // The optional sin6_scope_id following the IPv6 address is in host byte order.
+    if let SocketAddr::V6(v6) = &mut remote
+        && addr.len() >= 28
+    {
+        v6.set_scope_id(u32::from_le_bytes(word(addr, 24)));
+    }
+    Some(remote)
 }
 
 /// The path in a Unix-domain socket address: a file, or `@` and a name in the abstract
@@ -487,6 +496,15 @@ mod tests {
         let mut fds = bytes.clone();
         fds[88] = MEMORY_FDS;
         assert!(Record::parse(&fds).is_none(), "two descriptors take 8 bytes");
+        for (kind, limit) in [(MEMORY_PATH, PATH_BYTES), (MEMORY_SOCKADDR, SOCKADDR_MAX)] {
+            let mut oversized = bytes.clone();
+            oversized[88] = kind;
+            oversized.resize(HEADER + limit + 1, 0);
+            oversized[86..88].copy_from_slice(&(limit as u16).to_le_bytes());
+            assert!(Record::parse(&oversized).is_some(), "memory kind {kind}");
+            oversized[86..88].copy_from_slice(&((limit + 1) as u16).to_le_bytes());
+            assert!(Record::parse(&oversized).is_none(), "memory kind {kind}");
+        }
     }
 
     #[test]
@@ -605,6 +623,13 @@ mod tests {
         assert_eq!(remote_of("93.184.216.34:443"), addr("93.184.216.34:443"));
         assert_eq!(remote_of("[2001:db8::1]:53"), addr("[2001:db8::1]:53"));
         assert_eq!(remote_of("[::ffff:127.0.0.1]:8080"), addr("127.0.0.1:8080"));
+        assert_eq!(remote_of("[fe80::1%7]:53"), addr("[fe80::1%7]:53"));
+        let scoped = inet_addr("[fe80::1%7]:53".parse().unwrap());
+        assert_eq!(
+            inet_address(&Memory::Sockaddr(scoped[..24].to_vec())),
+            addr("[fe80::1]:53"),
+            "an older sockaddr_in6 may end before the scope id"
+        );
         // Only a whole Internet address: not a Unix-domain one, not AF_UNSPEC, which dissolves
         // a UDP socket's association, and not one cut short.
         assert_eq!(inet_address(&Memory::Sockaddr(unix_addr("/run/x.sock"))), None);

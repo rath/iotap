@@ -164,12 +164,15 @@ impl FdTable {
     /// when the snapshot agrees or only lacks the name of a file that was since unlinked.
     /// Returns false when the process is gone.
     pub fn attach(&mut self, pid: i32, src: &mut dyn ProcSource) -> bool {
-        let Some(snapshot) = src.snapshot(pid) else {
-            return false;
-        };
         // A new snapshot follows calls the trace did not show, such as the closes of an exec or
         // records the kernel dropped, so the trace can no longer vouch for pending answers.
         self.drop_answers(pid);
+        let Some(snapshot) = src.snapshot(pid) else {
+            // Records after the gap can still arrive. No old descriptor or working directory
+            // is known to have survived it.
+            self.detach(pid);
+            return false;
+        };
         let mut old = self.procs.remove(&pid).unwrap_or_default();
         let mut fds = HashMap::with_capacity(snapshot.fds.len());
         for (fd, target) in snapshot.fds {
@@ -383,8 +386,7 @@ impl FdTable {
             Role::Accept => self.accept(pid, done, src),
             Role::Connect => {
                 if let Some(fd) = done.arg_i32(0) {
-                    let path = done.lookup.as_ref().map(|lookup| self.guess(pid, None, lookup));
-                    self.connect(pid, fd, (path.as_deref(), done.remote), ts, src);
+                    self.connect(fd, done, src);
                 }
             }
             Role::Pipe => {
@@ -482,13 +484,16 @@ impl FdTable {
         let Some(entry) = self.entry_mut(pid, fd) else {
             return;
         };
-        let endpoint = match described.target {
+        let mut endpoint = match described.target {
             Some(Target::Socket(endpoint)) if same_kind(&entry.target, &endpoint) => endpoint,
             _ => {
                 entry.refresh_at = Some(retry_at);
                 return;
             }
         };
+        if let Target::Socket(known) = &*entry.target {
+            keep_remote(&mut endpoint, known.remote);
+        }
         let target = Target::Socket(endpoint);
         entry.refresh_at = needs_refresh(&target).then_some(retry_at);
         if *entry.target == target {
@@ -876,39 +881,64 @@ impl FdTable {
 
     /// Notes a connect of `fd` to the path a Unix-domain connect looked up, or to the Internet
     /// address the trace carries.
-    fn connect(
-        &mut self,
-        pid: i32,
-        fd: i32,
-        (path, remote): (Option<&str>, Option<SocketAddr>),
-        ts: u64,
-        src: &mut dyn ProcSource,
-    ) {
+    fn connect(&mut self, fd: i32, done: &Completed, src: &mut dyn ProcSource) {
+        let (pid, ts) = (done.pid, done.end_ts);
         let retry_at = ts.saturating_add(self.retry_ticks);
+        // A datagram socket can switch peers without being closed. An answer received after
+        // this connect began may already describe the new peer, even for earlier I/O.
+        if let Some(answer) = self.entry(pid, fd).and_then(|entry| entry.answer)
+            && let Some(pending) = self.unconfirmed.get(&answer)
+            && pending.at > done.start_ts().unwrap_or(ts)
+        {
+            self.stale(answer);
+        }
         if self.entry(pid, fd).is_none() {
             self.holder_arrives((pid, fd), (0, ts), 0);
         }
         let described = src.describe(pid, fd);
-        let (known, provenance, opened_at) = match self.entry(pid, fd) {
-            Some(entry) => (entry.target.clone(), entry.provenance, entry.opened_at),
-            None => (
-                Arc::new(Target::Socket(Endpoint::unresolved(Proto::Other))),
-                Provenance::Lazy,
-                0,
-            ),
-        };
-        // Only a Unix-domain connect looks up a path: the socket file, found from the caller's
-        // directory. libproc reports the address the peer was bound with instead, which can be
-        // relative, and nothing once the socket is closed. The address an Internet connect
-        // named outlasts the socket too, but libproc knows the local end as well.
-        let traced = Arc::new(with_remote(with_unix_path(&known, path), remote));
-        let answered = match described.target {
-            Some(Target::Socket(endpoint)) if same_kind(&known, &endpoint) => {
-                Some(with_unix_path(&Target::Socket(endpoint), path))
+        // Keep the kind and local end, but never a previous peer. A successful connect can
+        // even disconnect a socket (AF_UNSPEC).
+        let mut peer = Endpoint::unresolved(Proto::Other);
+        let (provenance, opened_at) = match self.entry(pid, fd) {
+            Some(entry) => {
+                if let Target::Socket(known) = &*entry.target {
+                    peer.proto = known.proto;
+                    peer.local = known.local;
+                }
+                (entry.provenance, entry.opened_at)
             }
-            _ => None,
+            None => (Provenance::Lazy, 0),
         };
-        let target = answered.clone().map_or_else(|| traced.clone(), Arc::new);
+        let unix = done
+            .lookup
+            .as_ref()
+            .filter(|_| matches!(peer.proto, Proto::Unix | Proto::Other));
+        if let Some(lookup) = unix {
+            peer = Endpoint {
+                path: Some(self.guess(pid, None, lookup)),
+                ..Endpoint::unresolved(Proto::Unix)
+            };
+        } else {
+            keep_remote(&mut peer, done.remote);
+        }
+        let traced = Arc::new(Target::Socket(peer));
+        let target = match described.target {
+            Some(Target::Socket(mut endpoint)) if same_kind(&traced, &endpoint) => {
+                // libproc can give the peer's absolute bound path. Linux's /proc/net/unix
+                // gives the client's own path instead, so use the path passed to connect.
+                if let Some(lookup) = unix
+                    && (lookup.form != PathForm::Kernel
+                        || !endpoint.path.as_deref().is_some_and(|path| path.starts_with('/')))
+                {
+                    traced.clone()
+                } else {
+                    keep_remote(&mut endpoint, done.remote);
+                    Arc::new(Target::Socket(endpoint))
+                }
+            }
+            _ => traced.clone(),
+        };
+        let answered = target != traced;
         let entry = FdEntry {
             refresh_at: needs_refresh(&target).then_some(retry_at),
             target,
@@ -921,7 +951,7 @@ impl FdTable {
         if let Some(old) = replaced {
             self.retire(pid, fd, &old, None);
         }
-        if answered.is_some_and(|answered| answered != *traced) {
+        if answered {
             self.rest_on(pid, fd, described.at, ts, (traced, provenance));
         }
     }
@@ -983,37 +1013,20 @@ fn keeps(prev: &FdEntry, target: &Target) -> bool {
             || matches!((&*prev.target, target), (Target::File { .. }, Target::File { path }) if path.is_empty()))
 }
 
-/// A socket target with the path a Unix-domain connect looked up, unless it already names an
-/// absolute one. Other targets are returned as they are.
-fn with_unix_path(target: &Target, path: Option<&str>) -> Target {
-    match (target, path) {
-        (Target::Socket(endpoint), Some(path))
-            if matches!(endpoint.proto, Proto::Unix | Proto::Other)
-                && !endpoint.path.as_deref().is_some_and(|p| p.starts_with('/')) =>
-        {
-            Target::Socket(Endpoint {
-                proto: Proto::Unix,
-                path: Some(path.to_owned()),
-                ..endpoint.clone()
-            })
-        }
-        _ => target.clone(),
+/// An incomplete lookup can add a local address without naming the peer, and Linux's
+/// /proc tables omit IPv6 scope ids. Keep what the trace already told about that peer.
+fn keep_remote(endpoint: &mut Endpoint, known: Option<SocketAddr>) {
+    if !endpoint.proto.has_addresses() && endpoint.proto != Proto::Other {
+        return;
     }
-}
-
-/// A socket target with `remote`, the Internet address a connect named, as its remote end.
-/// Other targets, and any target when the trace carries no address, are returned as they are.
-fn with_remote(target: Target, remote: Option<SocketAddr>) -> Target {
-    match (target, remote) {
-        (Target::Socket(endpoint), Some(remote))
-            if endpoint.proto.has_addresses() || endpoint.proto == Proto::Other =>
+    match (endpoint.remote, known) {
+        (None, _) => endpoint.remote = known,
+        (Some(SocketAddr::V6(found)), Some(SocketAddr::V6(peer)))
+            if found.scope_id() == 0 && found.ip() == peer.ip() && found.port() == peer.port() =>
         {
-            Target::Socket(Endpoint {
-                remote: Some(remote),
-                ..endpoint
-            })
+            endpoint.remote = known;
         }
-        (target, _) => target,
+        _ => {}
     }
 }
 
@@ -1378,6 +1391,28 @@ mod tests {
         let answer = table.target(PID, 5, 1, &mut src).answer.expect("unconfirmed");
         assert!(table.attach(PID, &mut src));
         assert!(matches!(table.take_verdicts()[..], [Verdict::Stale { answer: a, .. }] if a == answer));
+    }
+
+    #[test]
+    fn a_failed_snapshot_cannot_confirm_descriptors_across_missing_records() {
+        let mut src = Fake {
+            answered_at: 100,
+            ..Fake::default()
+        };
+        let mut table = table_in("/old", &mut src);
+        table.apply(&open_of(1, 2, "/old/log", 0, 3), &mut src);
+        src.live.insert((PID, 4), file("/later"));
+        let answer = table.target(PID, 4, 3, &mut src).answer.unwrap();
+        // The process is gone by the time dropped records prompt a new snapshot.
+        src.snapshots.clear();
+        src.live.clear();
+        assert!(!table.attach(PID, &mut src));
+        assert!(!table.is_attached(PID));
+        assert!(matches!(table.take_verdicts()[..], [Verdict::Stale { answer: a, .. }] if a == answer));
+        // Records from after the gap can still be waiting in the kernel buffer.
+        assert_eq!(target_of(&mut table, 3, 5, &mut src).0, Target::Unknown);
+        table.apply(&open_of(6, 7, "log", 0, 5), &mut src);
+        assert_eq!(target_of(&mut table, 5, 8, &mut src).0, file("log"));
     }
 
     #[test]
@@ -1842,6 +1877,25 @@ mod tests {
     }
 
     #[test]
+    fn a_unix_connect_names_the_peer_even_when_the_client_is_bound() {
+        let mut src = Fake::default();
+        let mut table = table_in("/work", &mut src);
+        // Linux's /proc/net/unix lists the client's own bound path.
+        src.live.insert((PID, 5), unix(Some("/run/client.sock")));
+        let connect = done(98, 1, 2, [5, 0, 0, 0], 0, &["server.sock"]);
+        table.apply(&in_form(connect, PathForm::Passed), &mut src);
+        assert_eq!(
+            target_of(&mut table, 5, 3, &mut src).0,
+            unix(Some("/work/server.sock"))
+        );
+        // Another datagram connect changes the peer even if the socket is gone by lookup time.
+        src.live.clear();
+        let connect = done(98, 4, 5, [5, 0, 0, 0], 0, &["@another"]);
+        table.apply(&in_form(connect, PathForm::Abstract), &mut src);
+        assert_eq!(target_of(&mut table, 5, 6, &mut src).0, unix(Some("@another")));
+    }
+
+    #[test]
     fn a_socket_with_no_address_to_learn_is_described_once() {
         let mut src = Fake::default();
         let mut table = FdTable::new(1_000);
@@ -1914,6 +1968,85 @@ mod tests {
                 provenance: Provenance::Traced,
             }]
         );
+    }
+
+    #[test]
+    fn an_incomplete_socket_lookup_keeps_the_traced_remote_and_its_scope() {
+        let mut src = Fake::default();
+        let mut table = FdTable::new(100);
+        let (inet, dgram) = (i64::from(libc::AF_INET6), i64::from(libc::SOCK_DGRAM));
+        let remote: SocketAddr = "[fe80::1%7]:53".parse().unwrap();
+        let udp = Endpoint::unresolved(Proto::Udp);
+        src.live.insert((PID, 4), Target::Socket(udp.clone()));
+        table.apply(&done(97, 1, 2, [inet, dgram, 0, 0], 4, &[]), &mut src);
+        let connect = Completed {
+            remote: Some(remote),
+            ..done(98, 3, 4, [4, 0, 28, 0], 0, &[])
+        };
+        table.apply(&connect, &mut src);
+        let mut expected = Endpoint {
+            remote: Some(remote),
+            ..udp
+        };
+        assert_eq!(
+            target_of(&mut table, 4, 5, &mut src).0,
+            Target::Socket(expected.clone())
+        );
+        // /proc eventually supplies the local end but has no scope ids.
+        expected.local = Some("[fe80::2]:40000".parse().unwrap());
+        src.live.insert(
+            (PID, 4),
+            Target::Socket(Endpoint {
+                remote: Some("[fe80::1]:53".parse().unwrap()),
+                ..expected.clone()
+            }),
+        );
+        assert_eq!(
+            target_of(&mut table, 4, 110, &mut src).0,
+            Target::Socket(expected)
+        );
+    }
+
+    #[test]
+    fn a_later_connect_invalidates_answers_about_the_previous_peer() {
+        let mut src = Fake {
+            answered_at: 100,
+            ..Fake::default()
+        };
+        let mut table = FdTable::new(1_000);
+        let (inet, dgram) = (i64::from(libc::AF_INET), i64::from(libc::SOCK_DGRAM));
+        let first = "192.0.2.1:53".parse().unwrap();
+        let second = "192.0.2.2:53".parse().unwrap();
+        let udp = |remote| {
+            Target::Socket(Endpoint {
+                remote,
+                ..Endpoint::unresolved(Proto::Udp)
+            })
+        };
+        let connect = |start, remote| Completed {
+            remote,
+            ..done(98, start, start + 1, [4, 0, 16, 0], 0, &[])
+        };
+        table.apply(&done(97, 1, 2, [inet, dgram, 0, 0], 4, &[]), &mut src);
+        // By the time /proc is consulted, the socket already has its second peer.
+        src.live.insert((PID, 4), udp(Some(second)));
+        table.apply(&connect(3, Some(first)), &mut src);
+        let answer = table.target(PID, 4, 5, &mut src).answer.unwrap();
+        table.apply(&connect(6, Some(second)), &mut src);
+        table.advance(101);
+        assert_eq!(
+            table.take_verdicts(),
+            [Verdict::Stale {
+                answer,
+                target: Arc::new(udp(Some(first))),
+                provenance: Provenance::Traced,
+            }]
+        );
+        assert_eq!(target_of(&mut table, 4, 102, &mut src).0, udp(Some(second)));
+        // A successful connect with AF_UNSPEC dissolves the association.
+        src.live.clear();
+        table.apply(&connect(103, None), &mut src);
+        assert_eq!(target_of(&mut table, 4, 105, &mut src).0, udp(None));
     }
 
     #[test]
