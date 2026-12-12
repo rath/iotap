@@ -115,16 +115,18 @@ impl Hosts {
         for &addr in addrs {
             self.get(addr);
         }
-        let pending = |names: &HashMap<IpAddr, HostName>| {
-            addrs
-                .iter()
-                .any(|addr| names.get(&addr.to_canonical()) == Some(&HostName::Pending))
-        };
-        while pending(&self.names) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.pool.answers.recv_timeout(left) {
-                Ok(answer) => self.settle(answer),
-                Err(_) => return,
+        // Settle answers in arrival order. Each settled address can be skipped for good,
+        // without scanning a large summary from the beginning after each answer.
+        for &addr in addrs {
+            while self.get(addr) == &HostName::Pending {
+                // A zero timeout still takes a queued answer, even after the deadline.
+                let Some(left) = deadline.checked_duration_since(Instant::now()) else {
+                    return;
+                };
+                match self.pool.answers.recv_timeout(left) {
+                    Ok(answer) => self.settle(answer),
+                    Err(_) => return,
+                }
             }
         }
     }
@@ -311,6 +313,21 @@ mod tests {
         release.send(()).unwrap();
         hosts.look_up(&[ip("192.0.2.1")], Instant::now() + WAIT);
         assert_eq!(hosts.name(ip("192.0.2.1")), Some("host-1.example"));
+    }
+
+    #[test]
+    fn an_expired_deadline_stops_even_when_answers_are_queued() {
+        let mut hosts = Hosts::with_lookup(fake);
+        let addr = ip("192.0.2.1");
+        // Stage the answer without relying on which thread gets scheduled first.
+        hosts.names.insert(addr, HostName::Pending);
+        hosts.pool.pending = 1;
+        hosts.pool.answer.send((addr, fake(addr))).unwrap();
+        let expired = Instant::now().checked_sub(Duration::from_millis(1)).unwrap();
+        hosts.look_up(&[addr], expired);
+        assert_eq!(hosts.get(addr), &HostName::Pending);
+        assert!(hosts.collect());
+        assert_eq!(hosts.name(addr), Some("host-1.example"));
     }
 
     #[test]

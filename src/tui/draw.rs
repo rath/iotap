@@ -11,7 +11,7 @@ use super::state::{Drawn, Shown, Tab, View};
 use super::{details, fit};
 use crate::hosts::Hosts;
 use crate::model::{Endpoint, IoEvent, Target};
-use crate::output::{bytes, count, text};
+use crate::output::{bytes, count, printable, text};
 use crate::stats::{self, Key, Peer, Second, SortBy, Traffic};
 
 pub(super) const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
@@ -125,7 +125,7 @@ fn draw_title(frame: &mut Frame<'_>, area: Rect, shown: &Shown<'_>) {
         if i > 0 {
             spans.push(Span::raw(", "));
         }
-        let label = format!("{} {}", process.pid, process.name);
+        let label = format!("{} {}", process.pid, printable(&process.name));
         spans.push(if process.alive {
             Span::raw(label)
         } else {
@@ -225,7 +225,7 @@ fn interface_rows(shown: &Shown<'_>, room: usize) -> Option<Vec<InterfaceRow>> {
     let mut rows: Vec<InterfaceRow> = traffic
         .iter()
         .take(shown_rows)
-        .map(|(via, traffic)| row(format!(" {via}"), traffic))
+        .map(|(via, traffic)| row(format!(" {}", printable(&via.to_string())), traffic))
         .collect();
     let rest = &traffic[shown_rows.min(traffic.len())..];
     if !rest.is_empty() {
@@ -303,7 +303,7 @@ fn draw_interfaces(frame: &mut Frame<'_>, area: Rect, rows: &[InterfaceRow], lab
 fn alerts(shown: &Shown<'_>) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(reason) = shown.network_status.and_then(|status| status.reason.as_ref()) {
-        lines.push(Line::styled(format!(" {reason}"), WARNING));
+        lines.push(Line::styled(format!(" {}", printable(reason)), WARNING));
     }
     if let Some(reason) = shown.ended {
         lines.push(Line::styled(
@@ -376,23 +376,35 @@ fn draw_table_tab(
     view: &mut View,
     shown: &Shown<'_>,
 ) -> String {
+    // The table keeps its header and a few rows, and the panel has a top border.
+    const TABLE_LINES: u16 = 4;
+    let panel_lines = area.height.saturating_sub(TABLE_LINES + 1);
     let tab = view.tab;
     let stats = shown.stats;
     let selected = view.selected_rank(stats);
     let lines = match selected {
-        Some(rank) if view.details => {
+        Some(rank) if view.details && panel_lines > 0 => {
             let row = stats.page(|category| tab.lists(category), view.sort, rank, 1);
-            row.first()
-                .map(|&(key, row)| details::lines(key, row, usize::from(area.width), view, shown))
+            row.first().map(|&(key, row)| {
+                details::lines(
+                    key,
+                    row,
+                    usize::from(area.width),
+                    usize::from(panel_lines),
+                    view,
+                    shown,
+                )
+            })
         }
         _ => None,
     };
     let Some(lines) = lines else {
         return draw_targets(frame, gutter, area, view, shown, selected);
     };
-    // The table keeps its header and a few rows; the panel gives up its last lines first.
+    // The panel gives up its last lines first.
     let height = u16::try_from(lines.len() + 1).unwrap_or(u16::MAX);
-    let [table, panel] = Layout::vertical([Constraint::Min(4), Constraint::Length(height)]).areas(area);
+    let [table, panel] =
+        Layout::vertical([Constraint::Min(TABLE_LINES), Constraint::Length(height)]).areas(area);
     let position = draw_targets(frame, gutter, table, view, shown, selected);
     let block = Block::new()
         .borders(Borders::TOP)
@@ -464,7 +476,7 @@ fn draw_targets(
     let target_width = usize::from(area.width).saturating_sub(fixed_width(&widths, spacing));
     let sort = view.sort;
     let home = view.home.as_deref();
-    let names = view.names;
+    let names = view.names && target_width > 0;
     let hosts = &mut view.hosts;
     let header = target_header(sort, words, measured);
     let body = rows
@@ -655,7 +667,6 @@ fn draw_events(frame: &mut Frame<'_>, area: Rect, view: &mut View, shown: &Shown
     let narrow = area.width < NARROW;
     let wide = area.width >= WIDE;
     let home = view.home.as_deref();
-    let names = view.names;
     let hosts = &mut view.hosts;
     let clock = &mut view.clock;
     let fields: Vec<(&IoEvent, [String; 8])> = ring
@@ -689,6 +700,7 @@ fn draw_events(frame: &mut Frame<'_>, area: Rect, view: &mut View, shown: &Shown
     ]);
     let spacing = spacing(area.width);
     let target_width = usize::from(area.width).saturating_sub(fixed_width(&widths, spacing));
+    let names = view.names && target_width > 0;
     let numeric = |label: &str| !matches!(label, "TIME" | "OP" | "TARGET");
     let header = Row::new(labels.iter().map(|&label| {
         if numeric(label) {
@@ -787,7 +799,7 @@ fn draw_footer(frame: &mut Frame<'_>, area: Rect, view: &View, shown: &Shown<'_>
     let [left, right] =
         Layout::horizontal([Constraint::Fill(1), Constraint::Length(width_of_line(&hints))]).areas(area);
     if let Some(status) = shown.status {
-        frame.render_widget(Paragraph::new(format!(" {status}")), left);
+        frame.render_widget(Paragraph::new(format!(" {}", printable(status))), left);
     }
     frame.render_widget(Paragraph::new(hints), right);
 }
@@ -931,6 +943,7 @@ fn named(target: &Target, hosts: &mut Hosts) -> Option<String> {
 /// shows as `~`, and directory names are cut from the left when the path is too long.
 fn show_path(proto: &str, path: &str, home: Option<&str>, width: usize) -> String {
     let path = fit::tilde(path, home);
+    let path = printable(&path);
     if proto.is_empty() {
         return fit::path(&path, width).into_owned();
     }
@@ -1315,6 +1328,93 @@ mod tests {
         assert!(find(&lines, "sendto").ends_with("  tcp 192.168.1.20:61000 -> 93.184.216.34:443"));
         assert!(lines.last().unwrap().contains("n names"));
         assert_eq!(app.view.hosts.asked(), 1, "only the server was looked up");
+    }
+
+    #[test]
+    fn measured_traffic_never_sorts_by_syscall_count() {
+        use ratatui::crossterm::event::KeyCode;
+
+        use crate::session::Sink;
+        use crate::traffic::{State, Status, Update};
+
+        let (session, mut app) = traced();
+        for _ in 0..3 {
+            press(&mut app, &session, KeyCode::Char('s'));
+        }
+        let active = Update::Status(Status {
+            time_ns: START_NS,
+            state: State::Active,
+            reason: None,
+        });
+        app.network(&active).unwrap();
+        let lines = render(&session, &mut app, 120, 20, START_NS);
+        assert!(find(&lines, "1 Files").contains("sort: calls"));
+        press(&mut app, &session, KeyCode::Char('2'));
+        let lines = render(&session, &mut app, 120, 20, START_NS);
+        assert!(find(&lines, "2 Network: Traffic").contains("sort: bytes"));
+        for _ in 0..3 {
+            press(&mut app, &session, KeyCode::Char('s'));
+        }
+        assert_eq!(app.view.sort, SortBy::Recent);
+
+        // The first status can also arrive while the Network tab is already visible.
+        let (session, mut app) = traced();
+        press(&mut app, &session, KeyCode::Right);
+        app.view.sort = SortBy::Calls;
+        app.network(&active).unwrap();
+        assert_eq!(app.view.sort, SortBy::Bytes);
+    }
+
+    #[test]
+    fn hidden_target_columns_need_no_host_names() {
+        use ratatui::crossterm::event::KeyCode;
+
+        let (session, mut app) = traced();
+        app.view.hosts = Hosts::with_lookup(|_| crate::hosts::HostName::None);
+        app.view.names = true;
+        for tab in ['2', '3'] {
+            press(&mut app, &session, KeyCode::Char(tab));
+            render(&session, &mut app, 40, 20, START_NS);
+            assert_eq!(app.view.hosts.asked(), 0, "tab {tab}");
+        }
+        press(&mut app, &session, KeyCode::Char('2'));
+        press(&mut app, &session, KeyCode::Enter);
+        render(&session, &mut app, 40, 12, START_NS);
+        assert_eq!(app.view.hosts.asked(), 0, "the host field is below the fold");
+        render(&session, &mut app, 40, 20, START_NS);
+        assert_eq!(app.view.hosts.asked(), 1);
+    }
+
+    #[test]
+    fn control_characters_do_not_hide_parts_of_a_path() {
+        use ratatui::crossterm::event::KeyCode;
+
+        use crate::session::Sink;
+        let (session, mut app) = traced();
+        let shown = app.model.shown(&session, START_NS);
+        let mut event = shown.events.range(3, 4).next().unwrap().clone();
+        event.target = Target::File {
+            path: "/tmp/one\ntwo\tthree".into(),
+        }
+        .into();
+        event.bytes = Some(50_000);
+        event.requested = event.bytes;
+        app.event(&event).unwrap();
+        press(&mut app, &session, KeyCode::Enter);
+        let lines = render(&session, &mut app, 130, 30, START_NS);
+        assert_eq!(
+            lines.iter().filter(|s| s.ends_with("/tmp/one?two?three")).count(),
+            2,
+            "{}",
+            lines.join("\n")
+        );
+        press(&mut app, &session, KeyCode::Char('3'));
+        let lines = render(&session, &mut app, 130, 30, START_NS);
+        assert!(
+            lines.iter().any(|s| s.ends_with("/tmp/one?two?three")),
+            "{}",
+            lines.join("\n")
+        );
     }
 
     #[test]

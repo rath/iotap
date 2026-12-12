@@ -187,7 +187,9 @@ pub fn write_summary(
             .filter_map(|row| row.key.remote())
             .map(|addr| addr.ip())
             .collect();
-        if let Some(traffic) = &summary.network_traffic {
+        if let Some(traffic) = &summary.network_traffic
+            && traffic.status.state != crate::traffic::State::Unavailable
+        {
             shown.extend(
                 traffic
                     .targets
@@ -268,13 +270,20 @@ fn traffic_table(
                 (Some(addr), Some(hosts)) => hosts.name(addr.ip()),
                 _ => None,
             };
-            writeln!(
+            write!(
                 out,
                 "  {:>10}  {:>10}  {}",
                 bytes(row.received_bytes),
                 bytes(row.sent_bytes),
                 printable(&row.key.named(host).to_string())
             )?;
+            if row.connections > 1 {
+                write!(out, "  ({})", count(row.connections as u64, "connection"))?;
+            }
+            writeln!(out)?;
+        }
+        if traffic.targets.len() > top {
+            writeln!(out, "  ... and {} more", traffic.targets.len() - top)?;
         }
         writeln!(
             out,
@@ -741,5 +750,47 @@ mod tests {
         assert!(named.contains(" tcp www.example.com:443\n"), "{named}");
         assert!(named.contains("  ... and 2 more\n"), "{named}");
         assert_eq!(hosts.asked(), 1, "the rows left out are not looked up");
+    }
+
+    #[test]
+    fn traffic_summary_counts_omitted_rows_and_resolves_only_visible_hosts() {
+        use crate::traffic::{Report, Row, State, Status};
+
+        let mut summary = summary();
+        let targets = summary
+            .network
+            .drain(..)
+            .map(|row| Row {
+                target: row.target,
+                key: row.key,
+                received_bytes: row.read_bytes,
+                sent_bytes: row.write_bytes,
+                connections: 2,
+            })
+            .collect();
+        summary.network_traffic = Some(Report {
+            source: "macos_network_statistics",
+            status: Status {
+                time_ns: 1,
+                state: State::Active,
+                reason: None,
+            },
+            targets,
+            received_bytes: 6_000,
+            sent_bytes: 0,
+            interfaces: vec![],
+        });
+        let mut hosts = Hosts::with_lookup(|_| HostName::Found("www.example.com".into()));
+        let text = written(&summary, 1, Some(&mut hosts));
+        assert_eq!(hosts.asked(), 1);
+        assert!(
+            text.contains("tcp www.example.com:443  (2 connections)\n  ... and 2 more\n"),
+            "{text}"
+        );
+
+        summary.network_traffic.as_mut().unwrap().status.state = State::Unavailable;
+        let text = written(&summary, 30, Some(&mut hosts));
+        assert!(!text.contains("www.example.com"), "{text}");
+        assert_eq!(hosts.asked(), 1, "unavailable measurements are hidden");
     }
 }

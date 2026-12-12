@@ -15,7 +15,7 @@ use super::fit;
 use super::state::{Shown, Tab, View};
 use crate::hosts::HostName;
 use crate::model::{Category, IoEvent, Via};
-use crate::output::{bytes, count, text};
+use crate::output::{bytes, count, printable, text};
 use crate::stats::{Counter, Key, Peer, Row};
 use crate::sys::user;
 
@@ -29,15 +29,20 @@ pub(super) fn lines(
     key: &Key,
     row: &Row,
     width: usize,
+    height: usize,
     view: &mut View,
     shown: &Shown<'_>,
 ) -> Vec<Line<'static>> {
     let value_width = width.saturating_sub(LABEL);
-    let mut lines: Vec<Line<'static>> = wrap_path(&key.to_string(), width)
+    let mut lines: Vec<Line<'static>> = wrap_path(&printable(&key.to_string()), width)
         .into_iter()
         .map(|piece| Line::styled(piece, BOLD))
         .collect();
-    if let Some(addr) = key.remote().filter(|_| view.names) {
+    if view.names
+        && value_width > 0
+        && lines.len() < height
+        && let Some(addr) = key.remote()
+    {
         let host = host_name(view.hosts.get(addr.ip()), value_width);
         lines.push(field("host", vec![host]));
     }
@@ -58,7 +63,7 @@ pub(super) fn lines(
         .iter()
         .map(
             |&pid| match shown.processes.binary_search_by_key(&pid, |process| process.pid) {
-                Ok(i) => format!("{pid} {}", shown.processes[i].name),
+                Ok(i) => format!("{pid} {}", printable(&shown.processes[i].name)),
                 Err(_) => pid.to_string(),
             },
         )
@@ -70,7 +75,7 @@ pub(super) fn lines(
 
     if let Some(path) = path_of(key).filter(|path| path.starts_with('/')) {
         let now = describe_file(Path::new(path), SystemTime::now(), &mut view.owners);
-        lines.push(field("file", vec![Span::raw(now)]));
+        lines.push(field("file", vec![Span::raw(printable(&now).into_owned())]));
     }
     if !row.interfaces().is_empty() {
         lines.push(field("interface", interface_spans(row, value_width)));
@@ -167,7 +172,7 @@ fn interface_spans(row: &Row, width: usize) -> Vec<Span<'static>> {
     let named: Vec<String> = row
         .interfaces()
         .iter()
-        .filter_map(|via| via.name().map(str::to_owned))
+        .filter_map(|via| via.name().map(|name| printable(name).into_owned()))
         .collect();
     if named.is_empty() {
         return vec![Span::styled("not known", DIM)];

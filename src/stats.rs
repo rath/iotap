@@ -217,7 +217,7 @@ impl Row {
         self.read.calls + self.write.calls
     }
 
-    /// Distinct local socket addresses seen for this peer.
+    /// Distinct measured connections, or local socket addresses for syscall rows.
     pub fn connections(&self) -> usize {
         if self.measured_rates.is_empty() {
             self.locals.len()
@@ -287,7 +287,8 @@ impl Traffic {
     pub fn during(&self, unix_sec: u64) -> (u64, u64) {
         self.recent
             .iter()
-            .find(|moved| moved.unix_sec == unix_sec)
+            // At the Unix epoch the empty older slot is also stamped zero.
+            .rfind(|moved| moved.unix_sec == unix_sec)
             .map_or((0, 0), |moved| (moved.read, moved.write))
     }
 
@@ -299,25 +300,38 @@ impl Traffic {
         let Some(bytes) = bytes else {
             return;
         };
+        match dir {
+            Dir::Read => self.record_second(unix_sec, bytes, 0),
+            Dir::Write => self.record_second(unix_sec, 0, bytes),
+        }
+    }
+
+    /// Keep the two most recent active seconds, even if a later poll supplies the
+    /// first bytes of the earlier one.
+    fn record_second(&mut self, unix_sec: u64, read: u64, write: u64) {
+        if read == 0 && write == 0 {
+            return;
+        }
         let [older, latest] = &mut self.recent;
-        let moved = if unix_sec > latest.unix_sec {
+        if unix_sec > latest.unix_sec {
             *older = *latest;
-            *latest = Moved {
-                unix_sec,
-                ..Moved::default()
-            };
+        }
+        let moved = if unix_sec >= latest.unix_sec {
             latest
-        } else if unix_sec == latest.unix_sec {
-            latest
-        } else if unix_sec == older.unix_sec {
-            // Events arrive in trace order, but tolerate a small step back.
+        } else if unix_sec >= older.unix_sec {
             older
         } else {
             return;
         };
-        match dir {
-            Dir::Read => moved.read = moved.read.saturating_add(bytes),
-            Dir::Write => moved.write = moved.write.saturating_add(bytes),
+        if unix_sec == moved.unix_sec {
+            moved.read = moved.read.saturating_add(read);
+            moved.write = moved.write.saturating_add(write);
+        } else {
+            *moved = Moved {
+                unix_sec,
+                read,
+                write,
+            };
         }
     }
 }
@@ -437,7 +451,19 @@ impl Stats {
         }
         let target = Target::Socket(sample.target.clone());
         let key = Key::of(&target);
-        if sample.received_bytes == 0 && sample.sent_bytes == 0 && !self.rows.contains_key(&key) {
+        let connection = (sample.process_id, sample.source);
+        let elapsed = sample.time_ns - sample.interval_start_ns;
+        let rate = (sample.time_ns, elapsed, sample.received_bytes, sample.sent_bytes);
+        if sample.received_bytes == 0 && sample.sent_bytes == 0 {
+            // An idle poll ends a previous rate, but adds no activity for a different
+            // connection that happens to have the same peer.
+            if let Some(previous) = self
+                .rows
+                .get_mut(&key)
+                .and_then(|row| row.measured_rates.get_mut(&connection))
+            {
+                *previous = rate;
+            }
             return;
         }
         let row = self.rows.entry(key).or_insert_with(|| {
@@ -450,9 +476,8 @@ impl Stats {
         });
         row.read.bytes = row.read.bytes.saturating_add(sample.received_bytes);
         row.write.bytes = row.write.bytes.saturating_add(sample.sent_bytes);
-        if sample.received_bytes != 0 || sample.sent_bytes != 0 {
-            row.last_ns = row.last_ns.max(sample.time_ns);
-        }
+        row.first_ns = row.first_ns.min(sample.time_ns);
+        row.last_ns = row.last_ns.max(sample.time_ns);
         if let Err(at) = row.pids.binary_search(&sample.pid) {
             row.pids.insert(at, sample.pid);
         }
@@ -460,11 +485,7 @@ impl Stats {
             row.locals.insert(local);
         }
         row.interfaces.insert(sample.interface.clone());
-        let elapsed = sample.time_ns.saturating_sub(sample.interval_start_ns).max(1);
-        row.measured_rates.insert(
-            (sample.process_id, sample.source),
-            (sample.time_ns, elapsed, sample.received_bytes, sample.sent_bytes),
-        );
+        row.measured_rates.insert(connection, rate);
         self.totals.net_read.bytes = self.totals.net_read.bytes.saturating_add(sample.received_bytes);
         self.totals.net_write.bytes = self.totals.net_write.bytes.saturating_add(sample.sent_bytes);
         let traffic = self.interfaces.entry(sample.interface.clone()).or_default();
@@ -488,25 +509,7 @@ impl Stats {
             };
             let (received, sent) = (share(sample.received_bytes), share(sample.sent_bytes));
             let traffic = self.interfaces.entry(sample.interface.clone()).or_default();
-            let [older, latest] = &mut traffic.recent;
-            if second > latest.unix_sec {
-                *older = *latest;
-                *latest = Moved {
-                    unix_sec: second,
-                    ..Moved::default()
-                };
-            }
-            let moved = if second == latest.unix_sec {
-                Some(latest)
-            } else if second == older.unix_sec {
-                Some(older)
-            } else {
-                None
-            };
-            if let Some(moved) = moved {
-                moved.read = moved.read.saturating_add(received);
-                moved.write = moved.write.saturating_add(sent);
-            }
+            traffic.record_second(second, received, sent);
             if let Some(history) = self.second(second) {
                 history.net_read = history.net_read.saturating_add(received);
                 history.net_write = history.net_write.saturating_add(sent);
@@ -837,6 +840,17 @@ mod tests {
     }
 
     #[test]
+    fn the_first_second_can_be_the_epoch() {
+        let mut traffic = Traffic::default();
+        traffic.add(Dir::Read, Some(2), 0);
+        assert_eq!(traffic.during(0), (2, 0));
+        traffic.add(Dir::Write, Some(3), 1);
+        traffic.add(Dir::Read, Some(4), 0);
+        assert_eq!(traffic.during(0), (6, 0));
+        assert_eq!(traffic.during(1), (0, 3));
+    }
+
+    #[test]
     fn measured_intervals_preserve_bytes_across_second_boundaries() {
         let mut stats = Stats::default();
         stats.record_traffic(&crate::traffic::Sample {
@@ -855,6 +869,45 @@ mod tests {
         let traffic = stats.interfaces()[0].1;
         assert_eq!(traffic.during(1), (1, 0));
         assert_eq!(traffic.during(2), (2, 1));
+    }
+
+    #[test]
+    fn idle_polls_clear_only_their_own_rate_and_do_not_invent_activity() {
+        let mut stats = Stats::default();
+        let mut sample = crate::traffic::Sample {
+            time_ns: 2_000_000_000,
+            interval_start_ns: 1_000_000_000,
+            source: 1,
+            process_id: 1,
+            pid: 1,
+            target: Endpoint::unresolved(Proto::Tcp),
+            interface: Via::Interface("en0".into()),
+            received_bytes: 17,
+            sent_bytes: 5,
+        };
+        let key = Key::of(&Target::Socket(sample.target.clone()));
+        stats.record_traffic(&sample);
+        sample.interval_start_ns = sample.time_ns;
+        sample.time_ns += 1_000_000_000;
+        sample.received_bytes = 0;
+        sample.sent_bytes = 0;
+        sample.interface = Via::Unknown;
+        sample.source = 2;
+        sample.pid = 2;
+        stats.record_traffic(&sample);
+        let row = stats.row(&key).unwrap();
+        assert_eq!(row.connections(), 1);
+        assert_eq!(row.pids(), [1]);
+        assert_eq!(row.measured_rate(sample.time_ns), (17, 5));
+
+        sample.source = 1;
+        sample.pid = 1;
+        stats.record_traffic(&sample);
+        let row = stats.row(&key).unwrap();
+        assert_eq!(row.measured_rate(sample.time_ns), (0, 0));
+        assert_eq!(row.last_ns, 2_000_000_000);
+        assert_eq!(row.interfaces().len(), 1);
+        assert_eq!(stats.interfaces().len(), 1);
     }
 
     #[test]

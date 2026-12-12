@@ -370,6 +370,13 @@ fn measured_history_tolerates_late_intervals_and_extreme_timestamps() {
         stats.summary_rows(iotap::model::Category::Network)[0].connections,
         Some(2)
     );
+    let row = stats
+        .row(&iotap::stats::Key::of(&Target::Socket(sample.target.clone())))
+        .unwrap();
+    assert_eq!((row.first_ns, row.last_ns), (2_000_000_000, 3_000_000_000));
+    let traffic = stats.interfaces()[0].1;
+    assert_eq!(traffic.during(1), (100, 0));
+    assert_eq!(traffic.during(2), (100, 0));
     sample.time_ns = u64::MAX;
     sample.interval_start_ns = u64::MAX - 1_000_000_000;
     stats.record_traffic(&sample);
