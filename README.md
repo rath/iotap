@@ -143,8 +143,9 @@ The website has this introduction in [한국어](https://iotap.told.me/ko/),
 
 ## Development
 
-See [AGENTS.md](AGENTS.md) for the module map, the rules and the commands every change must pass,
-and [Checking against a live kernel](manual/live-checks.md) for the root-only checks.
+See [AGENTS.md](https://github.com/rath/iotap/blob/main/AGENTS.md) for the module map, the rules
+and the commands every change must pass, and [Checking against a live kernel](manual/live-checks.md)
+for the root-only checks.
 
 ## License
 

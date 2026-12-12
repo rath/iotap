@@ -1,5 +1,75 @@
 # Changelog
 
+## [0.2.3] - 2026-12-12
+
+iotap now releases the kernel tracer as soon as tracing stops, even while the terminal UI
+stays open. This release also fixes missed children on macOS, incorrect socket endpoints,
+and delays when resolving host names in large summaries.
+
+### Tracing and shutdown
+
+- Release macOS kdebug and Linux eBPF links when the reader finishes, including on a read
+  error. You can start another trace while reviewing the previous one in the terminal UI.
+- Stop cleanly on CPU time and file size limit signals. Report reader and recording errors
+  even when a downstream command closes the output pipe early.
+- Reject an empty target list and attempts to trace iotap's own PID.
+- With `--children` on macOS, wait for children discovered as the last parent exits.
+  Avoid tracing a child twice if a name or ancestry check already found it, and cancel
+  pending exec retries when a process exits.
+- Apply pending exit notices before reusing a PID. Keep the original network namespace
+  with queued events so a later process or exec cannot change their interface attribution.
+
+### Files, sockets and recordings
+
+- Discard stale descriptors and working directories when a fresh snapshot fails after
+  an exec or a gap in the trace.
+- Keep the peer address learned from a connect when a later lookup is incomplete.
+  Reconnecting a datagram socket no longer assigns earlier I/O to the new peer.
+- Preserve IPv6 scope IDs in Linux connect records and macOS network measurements.
+  On Linux, show the peer of a connected Unix-domain socket even when the client has
+  its own bound path.
+- Warn when a recording ends before the stop marker, even at a complete frame boundary.
+  Replay still recovers complete frames. Reject batches that conflict with the recorded
+  operating system and oversized Linux path or socket address fields.
+
+### Network statistics and terminal output
+
+- Account for late traffic intervals in per-second interface totals and preserve the
+  first and last activity times. Idle polls clear only the corresponding connection's
+  rate and no longer inflate connection counts.
+- Show connection counts and the number of rows omitted by `--top` in the macOS Traffic
+  summary. Skip sorting by syscall count in the Traffic view.
+- Limit reverse DNS queries to visible rows and fields. Large summaries respect the lookup
+  deadline without scanning every address again for each reply.
+- Replace control characters in paths, process names, interface names and status messages
+  in the terminal UI so the rest of the text stays visible.
+
+### Documentation, website and tests
+
+- Include the manual with each release archive. The shorter README links to installation,
+  options, output formats, the terminal UI, network accounting, recordings and live checks.
+- Explain macOS traffic measurements and the `v` key in all four website languages.
+  Keep tabs and trace targets visible on narrow screens, improve Chinese and Japanese
+  line breaks, use Atkinson Hyperlegible Next for Latin text and compress the web fonts.
+- Confirm a website copy only after it succeeds. If the browser blocks clipboard access,
+  select the command for manual copying. Repeated clicks reset the confirmation timer.
+- Isolate live test files, protect clipboard contents, check eBPF removal after a verified
+  kill and test concurrent lookups with a host the local resolver can name.
+- Add regression tests for tracing, replay, accounting and display. Cover numeric user IDs
+  without an account and environments with a custom home directory.
+
+### Upgrade
+
+```sh
+brew update
+brew upgrade iotap
+brew test rath/tap/iotap
+"$(brew --prefix iotap)/bin/iotap" --version
+```
+
+The recording format is unchanged. Versions 1, 2 and 3 remain readable on the operating
+system where they were recorded.
+
 ## [0.2.2] - 2026-10-29
 
 Harden recordings and terminal output, bound runtime queues, and fix macOS shutdown races.

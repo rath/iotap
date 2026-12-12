@@ -27,5 +27,5 @@ details.
 | Page | What it covers |
 |---|---|
 | [Checking against a live kernel](live-checks.md) | The root-only checks to run after changing what faces the kernel |
-| [AGENTS.md](../AGENTS.md) | The module map, the rules, and the commands every change must pass |
+| [AGENTS.md](https://github.com/rath/iotap/blob/main/AGENTS.md) | The module map, the rules, and the commands every change must pass |
 | [Changelog](../CHANGELOG.md) | What each release changed |
